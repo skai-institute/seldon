@@ -5,22 +5,59 @@ from torch.nn import functional as F
 from torch.nn.parameter import Parameter
 from TAE.util import register_module
 import math
+import re
 
 # TODO: inherit ResNet and DenseNet from MLP.
 
 @register_module
-class BatchLookup(nn.Module):
-    '''wrapper to a set of modules and batch indices'''
-
-    def __init__(self, module, *keys):
-
+class StringMLP(nn.Module):
+    
+    
+    def __init__(self, code, activation='GELU'):
+        '''
+        la:b - Linear with input a, output b
+        la - Linear with input and output a
+        l:b - Linear with input l_{n-1} and output b
+        l: - Linear with input l_{n-1} and output l_{n-1}
+        '''
         super().__init__()
-        self.module = module
-        self.keys = keys
+        activation = getattr(nn, activation)
+        func_regex = r'(?P<group>\D(?:\d+)?:?(?:\d+)?)'
+        funcs = re.findall(func_regex, code)
+        regex = r'((?P<layer>\D)((?P<a>\d+)?:?(?P<b>\d+)?))'
+        layers = []
+        a, b = None, None
+        for func in funcs:
+            match = re.search(regex, func)
+            print(func)
+            assert match is not None, 'func'
+            layer, a_, b_ = match.group('layer', 'a', 'b')
+            a = b if a_ is None else a_
+            b = b if b_ is None else b_
+            if layer == 'l':
+                layers.append(nn.Linear(int(a), int(b)))
+            elif layer == 'n':
+                layers.append(nn.LayerNorm(int(a)))
+                b = a
+            elif layer == 'a':
+                layers.append(activation())
+        
+        self.net = nn.Sequential(*layers)
+    
+    def forward(self, x):
 
-    def forward(self, batch):
+        return self.net(x)
 
-        return self.module(*[batch[key] for key in self.keys])
+
+@register_module
+class GuELU(nn.Module):
+
+    def forward(self, x):
+
+        return x * torch.exp(-torch.exp(-x.clamp_min(-20)))
+torch.nn.GuELU = GuELU
+
+
 
 class NormalDistriubtionQuantileMapping(nn.Module):
     '''Takes in a tensor from [-inf, inf], maps to cumulative normal, run through normal disrtibution quantile'''
@@ -342,177 +379,6 @@ class MLP(nn.Module):
         sigma = self.std_layer(outputs) + self.epsilon
         return mu, sigma
     
-class HyperMatrix(nn.Module):
-    """Produce k (m x n) matricies and biases"""
-
-    def __init__(self, input_dim, m, n, k=1, hidden_dim=None, bias=True, **resnet_kwargs):
-        super().__init__()
-
-        self.input_dim = input_dim # size of the vector that generates the matrix series
-        self.m = m # size of input vector to multiply by
-        self.n = n # "output dim" of the network
-        self.k = k # number of matricies to produce
-
-        self.n_out = n + (1 if self.bias else 0)
-
-        self.output_dim = (m * self.n_out) * k
-
-        self.bias = bias
-
-        if hidden_dim is None:
-            self.hidden_dim = self.output_dim
-        else:
-            self.hidden_dim = hidden_dim
-
-        self.mlp = ResNet(
-            self.input_dim, 
-            self.output_dim, 
-            nhid=self.hidden_dim, 
-            **resnet_kwargs)
-
-    def forward(self, x):
-        # x: (B, m)
-        # weights: k x m x n
-        # bias (optional): k x m x 1
-
-        weights = self.mlp(x).unsqueeze(-1).unsqueeze(-1) # (B, kxmxn_out, 1, 1)
-        weights = weights.view(*x.shape[:-1], self.k, self.m, self.n_out) # (B, k, m, n_out)
-        if self.bias:
-            bias = weights[..., -1:] # (B, O, 1)
-            weights = weights[..., :-1] # (B, O, E)
-            return weights, bias
-        return weights
-
-
-class HyperLinear(nn.Module):
-    """Learn and MLP from inputs and apply it to the inputs"""
-
-    def __init__(self, input_dim, output_dim, hidden_dim=None, input_dim_cond=None, bias=True, **resnet_kwargs):
-        super().__init__()
-
-        self.input_dim = input_dim
-        self.output_dim = output_dim
-        self.input_dim_cond = input_dim_cond
-        self.bias = bias
-        if input_dim_cond is None:
-            self.input_dim_cond = input_dim
-
-        if hidden_dim is None:
-            self.hidden_dim = output_dim * (input_dim + (1 if self.bias else 0))
-        else:
-            self.hidden_dim = hidden_dim
-
-        self.mlp = ResNet(
-            self.input_dim_cond, 
-            output_dim * (input_dim + (1 if self.bias else 0)), 
-            nhid=self.hidden_dim, 
-            **resnet_kwargs)
-
-    def forward(self, x, cond=None):
-        # x: (B, E)
-        if cond is None:
-            cond = x
-
-        weights = self.mlp(cond).unsqueeze(-1) # (B, ExO, 1)
-        weights = weights.view(*x.shape[:-1], self.output_dim, self.input_dim + (1 if self.bias else 0)) # (B, O, E)
-        if self.bias:
-            bias = weights[..., -1:] # (B, O, 1)
-            weights = weights[..., :-1] # (B, O, E)
-        x = torch.bmm(weights, x[..., None]) # (B, O, 1)
-        if self.bias:
-            x = x + bias # (B, O, 1)
-        x = x.squeeze(-1) #(B, O)
-        return x
-    
-@register_module
-class SimpleHyperMLP(nn.Module):
-
-    def __init__(self, 
-                 input_dim, 
-                 output_dim, 
-                 hidden_dim, 
-                 hyper_hidden_dim=128,
-                 input_dim_cond=None, 
-                 num_layers=2, 
-                 activation="Softplus", 
-                 bias=True):
-
-        super().__init__()
-
-        self.input_dim = input_dim
-        self.output_dim = output_dim
-        self.num_layers = num_layers
-        self.activation = getattr(nn, activation)
-        self.bias = bias
-        self.hidden_dim = hidden_dim
-        self.hyper_hidden_dim = hyper_hidden_dim
-
-        self.hyper_mlp = []
-        for i in range(num_layers):
-            self.hyper_mlp.append(
-                nn.ModuleList([
-                    HyperLinear(
-                        input_dim=input_dim if i == 0 else hidden_dim,
-                        output_dim=output_dim if i == num_layers-1 else hidden_dim,
-                        input_dim_cond=input_dim_cond,
-                        bias=bias,
-                        hidden_dim=hyper_hidden_dim,
-                        nlayers=4
-                        ),
-                        *[self.activation() for i in range(1) if i+1 < num_layers],
-                    ])
-            )
-        
-        self.hyper_mlp = nn.ModuleList(self.hyper_mlp)
-
-    def forward(self, x, cond=None):
-
-        for block in self.hyper_mlp:
-            x = block[0](x, cond)
-            if len(block) == 2:
-                x = block[1](x)
-        return x
-    
-
-class HyperMLPBlock(nn.Module):
-    """Learn and MLP from inputs and apply it to the inputs"""
-
-    def __init__(self, input_dim, output_dim, hidden_dim=None, activation=None, bias=True, norm=True):
-        super().__init__()
-
-        self.input_dim = input_dim
-        self.output_dim = output_dim
-        if hidden_dim is None:
-            self.hidden_dim = output_dim * (input_dim + (1 if self.bias else 0))
-        else:
-            self.hidden_dim = hidden_dim
-        self.activation = activation
-        self.bias = bias
-
-        if self.activation is not None:
-            self.activation = getattr(nn, activation)()
-        else:
-            self.activation = lambda x: x
-        #self.mlp_learner = nn.Linear(input_dim, input_dim * output_dim)
-        self.mlp_learner = ResNet(
-            input_dim, output_dim * (input_dim + (1 if self.bias else 0)), 
-            nlayers=2, nhid=self.hidden_dim, 
-            activation="PReLU",
-            dropout=0.0, norm=norm)
-
-    def forward(self, x, cond):
-        # x: (B, E)
-
-        weights = self.mlp_learner(x).unsqueeze(-1) # (B, ExO, 1)
-        weights = weights.view(*x.shape[:-1], self.output_dim, self.input_dim + (1 if self.bias else 0)) # (B, O, E)
-        if self.bias:
-            bias = weights[..., -1:] # (B, O, 1)
-            weights = weights[..., :-1] # (B, O, E)
-        x = torch.bmm(weights, x[..., None]) # (B, O, 1)
-        if self.bias:
-            x = x + bias # (B, O, 1)
-        x = self.activation(x.squeeze(-1)) #(B, O)
-        return x
     
 @register_module
 class Partial:
@@ -548,19 +414,23 @@ class MultiHeadLinearBlock(nn.Module):
         # n_networks = n_heads
         # in_channels -> n_features
         # groups -> n_networks
-
-        self.multihead_linear = nn.Conv1d(self.in_features, self.out_features, groups=self.n_heads, kernel_size=1, bias=bias)
+        if self.n_heads == 1:
+            self.multihead_linear = nn.Linear(self.in_features, self.out_features, bias=bias)
+        else:
+            self.multihead_linear = nn.Conv1d(self.in_features, self.out_features, groups=self.n_heads, kernel_size=1, bias=bias)
 
     def forward(self, x):
         # Assume x is of shape (* x n_features)
+        if self.n_heads == 1:
+            return self.multihead_linear(x)
 
         x_shape = x.shape
         x = x.reshape(x.shape[0], -1, self.in_features).transpose(-2, -1).contiguous() # (* x n_features x 1)
         return self.multihead_linear(x).transpose(-2, -1).reshape(*x_shape[:-1], self.out_features).contiguous() # (* x n_output)
 
-        x_shape = x.shape
-        x = x.reshape(-1, self.in_features, 1) # (* x n_features x 1)
-        return self.multihead_linear(x).reshape(*x_shape[:-1], self.out_features) # (* x n_output)
+        #x_shape = x.shape
+        #x = x.reshape(-1, self.in_features, 1).contiguous() # (* x n_features x 1)
+        #return self.multihead_linear(x).reshape(*x_shape[:-1], self.out_features).contiguous() # (* x n_output)
 
 @register_module
 class FastMultiHeadLinearBlock(nn.Module):
@@ -581,7 +451,7 @@ class FastMultiHeadLinearBlock(nn.Module):
         k = int(math.sqrt(in_features))
         self.features_per_head = in_features // n_heads
 
-        self.weight = nn.Parameter(torch.rand(1, n_heads, out_features//n_heads, self.features_per_head, requires_grad=True) * 2*k - k)
+        self.weight = nn.Parameter(torch.rand(n_heads, self.features_per_head, out_features//n_heads, requires_grad=True) * 2*k - k)
         if bias:
             self.bias = nn.Parameter(torch.rand(out_features, requires_grad=True) * 2*k - k)
         else:
@@ -590,11 +460,24 @@ class FastMultiHeadLinearBlock(nn.Module):
     def forward(self, x):
         # Assume x is of shape (* x n_features)
 
-        shape = x.shape
+        x_shape = x.shape
+        x_out = torch.einsum(
+            '...hi,hio->...ho', 
+            x.reshape(
+                *x_shape[:-1], 
+                self.n_heads, 
+                self.features_per_head
+            ), 
+            self.weight
+        ).reshape(
+            *x_shape[:-1], 
+            self.out_features
+        )
+
         if self.bias is not None:
-            return torch.matmul(self.weight, x.view(*shape[:-1], self.n_heads, self.features_per_head, 1)).view(*shape[:-1], self.out_features) + self.bias
+            return x_out + self.bias
         else:
-            return torch.matmul(self.weight, x.view(*shape[:-1], self.n_heads, self.features_per_head, 1)).view(*shape[:-1], self.out_features)
+            return x_out
 
 
 
@@ -643,6 +526,18 @@ class SlidingBasisSuppression(nn.Module):
 
         return self.activation((self.num_basis)*(self.scaler(self.controller) - 1) + self.slider + 1)
     
+
+@register_module
+class ResidualConnection(nn.Module):
+
+    def __init__(self, model):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x):
+        
+        return self.model(x) + x
+
 @register_module
 class ResidualBlock(nn.Sequential):
 
@@ -756,6 +651,51 @@ class MultiLayerPerceptron(nn.Module):
     def forward(self, x):
 
         return self.neural_network(x)
+
+import sys
+
+@register_module
+class StableODENet(nn.Module):
+
+    def __init__(self, network, eps=1e-2, dim_norm=16):
+
+        super().__init__()
+        self.network = network
+        self.eps = eps
+        self.dim_norm = dim_norm
+
+    def forward(self, x):
+        # Assume x is Batch x Embedding
+        mag_x = torch.sqrt(torch.sum(torch.square(x), keepdim=True, dim=(-1,))) / self.dim_norm
+        grad_mag = (mag_x - 1) / (mag_x + self.eps) * x
+
+        #print(x[-1], grad_mag[-1], file=sys.stderr)
+
+        return self.network(x) - grad_mag
+
+@register_module
+class SinActivation(nn.Module):
+
+    def __init__(self, *args, **kwargs):
+
+        super().__init__()
+
+    def forward(self, x):
+
+        return torch.sin(x)
+
+@register_module
+class ModulePair(nn.Module):
+
+    def __init__(self, net1, net2):
+
+        super().__init__()
+        self.net1 = net1
+        self.net2 = net2
+
+    def forward(self, x):
+
+        return self.net2(self.net1(x))
 
 
 @register_module

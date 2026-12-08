@@ -50,7 +50,7 @@ dataset:
     #lightcurve_path: /projects/ncsa/caps/skai/data/YSE_DR1.parquet
     lightcurve_path: 
       - /projects/ncsa/caps/skai/data/ELAsTiCC/complete.parquet
-      - /projects/ncsa/caps/skai/data/roman.parquet
+      #- /projects/ncsa/caps/skai/data/roman.parquet
       #- /projects/ncsa/caps/skai/data/ZTF_DR2.parquet
       #- /projects/ncsa/caps/skai/data/CSPII_DR3.parquet
       #- /projects/ncsa/caps/skai/data/YSE_DR1.parquet
@@ -58,7 +58,7 @@ dataset:
       #- /projects/ncsa/caps/skai/data/ComCam.parquet
       #- /projects/ncsa/caps/skai/data/jwst.parquet
     fine_tune_data: null
-    zero_point_flux: 1
+    zero_point_flux: 1.0 #36307.0
     class_mapping:
       "snia-cosmo-norm" : "SNIa"
       "snia" : "SNIa"
@@ -79,7 +79,7 @@ dataset:
       "SNIa" : "SNIa"
       "SN Ibn" : "SNIb/c"
       "SN Ic" : "SNIb/c"
-      "NA" : "Unknown"
+      "NA" : "Unknown_"
       "SN Ia-norm" : "SNIa"
       "SN Ia-91T-like" : "SNIa"
       "SN II" : "SNII"
@@ -88,10 +88,10 @@ dataset:
       "SN IIn" : "SNIIn"
       "SN Ia-CSM" : "SNIa"
       "SN Ia-SC" : "SNIa"
-      "SN" : "SN"
+      "SN" : "Unknown"
       "LBV" : "LBV"
       "SN Ib" : "SNIb/c"
-      "Other" : "Unknown"
+      "Other" : "Unknown_"
       "SN Ic-BL" : "SNIb/c"
       "LRN" : "LRN"
       "SN Iax" : "SNIax"
@@ -107,7 +107,7 @@ dataset:
       "KN" : "KN"
       "PISN" : "PISN"
       "AGN" : "AGN"
-      "Fixedmag" : "Unknown"
+      "Fixedmag" : "Unknown_" # Ignore
       "SNII-NMF" : "SNII"
       "SNIc-Templates" : "SNIb/c"
       "CART" : "CART"
@@ -147,7 +147,8 @@ dataset:
       "M-dwarf Flare" : "M-dwarf Flare"
       "SN Ia" : "SNIa"
       "SN Icn": "SNIb/c"
-      "unknown" : "unknown"
+      "unknown" : "Unknown_"
+      "SN I" : "Unknown"
     class_filter: 
       - 'SNIa'        
       - 'SNII'
@@ -155,18 +156,17 @@ dataset:
       - 'SNIIn'
       - 'SNIb/c'
       - 'SNIax'
-    #  - 'Unknown'
-    #  - 'SN91bg'
+      - 'Unknown'
       - 'SLSN'
       - 'KN'
       - 'ILOT'
       - 'PISN'
-      #  - 'CART'
+      - 'CART'
     flux_normalization: minmax
     time_normalization: std
-    min_points: 32
+    min_points: 16
     max_points: 64
-    max_length: 512
+    max_length: 384
     augmentations: 
       - FullSample
       - CutOffSample
@@ -174,19 +174,22 @@ dataset:
       - CutOnSample
       - SparseSample
     batch_size: 512
-    num_workers: 16
+    num_workers: 12
     mode: parquet
     #test_run: False
-    t_max: 20.0
+    t_max: 20.0 #"infer" #365.0 #20.0 #"infer" #20.0
     resample: True
     include_non_detections: True
     include_meta_data: True
     t_offset: 0.0
     group_classes: True
-    zero_non_detections: False
+    zero_non_detections: True
     pin_memory: True
     force_zero_non_detections: False
+    balance_class_samples: False
+    update_resampled_non_detection_flags: True
     #min_obs_fraction: 0.0
+    num_views: 8
     band_index_map:
       name: BandIndexMap
       config:
@@ -197,23 +200,44 @@ global_params:
   hidden_size: &hidden_size 128
   latent_dim: &latent_dim 12
   dropout: &dropout 0.0
-  sed_size: &sed_size 2048
+  sed_size: &sed_size 1024
   ode_size: &ode_size 128
-
-
+  activation: &activation GELU
 
 model_params:
   name: SELDONEnergyClassifierDictModel
   config:
+    init: False
     variational: True
-    num_classes: 10
+    num_classes: 11
     from_memory: False
     class_conditional_decoder: False
+    detach_uq_inputs: True
+    i2sb_model:
+      name: NaiveI2SBMLP
+      config:
+        latent_dim: ${global_params.hidden_size}
+        hidden_dim: 512
+        depth: 2
+        time_emb_dim: 64
+        dropout: *dropout
+        architecture: "plain"
+        alpha_centroid: 0.15
+        schedule_steps: 1000
+        use_dynamic_variance: True
+        use_flux_error_variance_floor: True
+        flux_error_floor_coeff: 5.0
+        flux_error_floor_max_scale: 0.75
+        dynamic_variance_decay_rate: 2.0
+        beta_max: 0.3
+        use_alignment_loss: True
+
+
     class_embedding:
       name: Embedding
       config:
         num_embeddings: ${model_params.config.num_classes}
-        embedding_dim: 32
+        embedding_dim: 26
     energy_model:
       name: EnergyBasedModel
       config:
@@ -224,17 +248,22 @@ model_params:
             n_output: 1
             n_hidden: ${global_params.hidden_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
             n_layers: 2
-            activation: GELU
+            activation: *activation
             dropout: *dropout
             norm: True
         sampler:
-          name: BlockedGibbsEmbeddingSampler
+          name: MarginalizedCategoricalLangevinSampler
           config:
             model: null
             MALA: False
             latent_dim: ${global_params.latent_dim}
             num_classes: ${model_params.config.num_classes}
             sample_size: ${dataset.config.batch_size}
+            prior: null
+            #  name: NormalPrior
+            #  config:
+            #    mu: 0.0
+            #    sigma: 1.0
 
     distribution_model:
       name: NormalDistributionModel
@@ -242,15 +271,15 @@ model_params:
         input_dim: ${global_params.hidden_size}
         output_dim: ${global_params.latent_dim}
         epsilon: 1e-2
-
+    include_z_sigma_in_uq: True
     uq_net:
       name: ResidualNetwork # Partial objects are detected by the encoder and have their dims set appropriately
       config:
-        n_features: ${sum:[${global_params.sed_size}, ${global_params.latent_dim}, 2]}
+        n_features: ${sum:[${global_params.sed_size}, ${global_params.latent_dim}, ${global_params.latent_dim}, 2]} # Need two factors of latent dim to include z_sigma
         n_output: 1 
         n_hidden: ${global_params.ode_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
         n_layers: 2
-        activation: GELU
+        activation: *activation
         dropout: *dropout
         norm: True
 
@@ -260,27 +289,27 @@ model_params:
         embedder:
           name: ModularLightCurveEmbedding
           config:
-            output_dim: ${global_params.hidden_size} # Needed as a reference
+            output_dim: 32 #${global_params.hidden_size} # Needed as a reference
             mode: add
             flux_embedding:
               name: FPEmbedding
               config:
                 nvector: 1
-                nemb: ${global_params.hidden_size}
+                nemb: ${model_params.config.encoder.config.embedder.config.output_dim}
                 dropout: *dropout
-                normalize: True
+                normalize: False
             flux_error_embedding:
               name: FPEmbedding
               config:
                 nvector: 1
-                nemb: ${global_params.hidden_size}
+                nemb: ${model_params.config.encoder.config.embedder.config.output_dim}
                 dropout: *dropout
-                normalize: True
+                normalize: False
             meta_data_embedding:
               name: Embedding
               config:
                 num_embeddings: 2
-                embedding_dim: ${global_params.hidden_size}
+                embedding_dim: ${model_params.config.encoder.config.embedder.config.output_dim}
                 scale_grad_by_freq: False
             band_embedding:
               name: AttentiveBandPassEmbedding
@@ -290,31 +319,40 @@ model_params:
                   config:
                     mode: files
                     filedict: *transmission_filters
-                output_dim: ${global_params.hidden_size}
+                output_dim: ${model_params.config.encoder.config.embedder.config.output_dim}
                 dropout: *dropout
                 max_norm: True
                 embedding_dim: *sed_size
-                embed_dim: 64
+                embed_dim: ${model_params.config.encoder.config.embedder.config.output_dim}
                 num_heads: 1
-                lambda_min: 1e-1
-                lambda_max: 10.0
+                lambda_min: 1e-2
+                lambda_max: 100.0
+                activation: *activation
               #name: Embedding
               #config: 
               #  num_embeddings: 43
               #  embedding_dim: ${global_params.hidden_size}
               #  scale_grad_by_freq: False
             aggregator_module:
-              name: ResidualNetwork
+              name: ResidualConnection
               config:
-                n_features: ${global_params.hidden_size}
-                n_output: ${global_params.hidden_size}
-                n_hidden: ${global_params.hidden_size}
-                n_layers: 1
-                dropout: *dropout
-                activation: GELU
-                n_heads: 1
-                norm: True
-                residual_input: True
+                model:
+                  name: StringMLP
+                  config: 
+                    code: n${model_params.config.encoder.config.embedder.config.output_dim}l${model_params.config.encoder.config.embedder.config.output_dim}:${model_params.config.encoder.config.embedder.config.output_dim}alal
+                    activation: *activation
+
+              #name: ResidualNetwork
+              #config:
+              #  n_features: ${global_params.hidden_size}
+              #  n_output: ${global_params.hidden_size}
+              #  n_hidden: ${global_params.hidden_size}
+              #  n_layers: 1
+              #  dropout: *dropout
+              #  activation: *activation
+              #  n_heads: 1
+              #  norm: True
+              #  residual_input: True
 
           #name: LightCurveEmbedding
           #config:
@@ -326,7 +364,7 @@ model_params:
           #  embed_time: False
           #  dropout: *dropout
           #  scale_embedding_grad_by_freq: False
-          #  activation: GELU
+          #  activation: *activation
           #  #band_embedding_files: *transmission_filters
           #  norm: True
         rnn:
@@ -337,7 +375,7 @@ model_params:
               name: RNNODECell
               config:
                 rnn_cell:
-                  name: LNGRUCell
+                  name: GRUCell
                   config:
                     input_size: ${model_params.config.encoder.config.embedder.config.output_dim}
                     hidden_size: ${global_params.hidden_size}
@@ -350,32 +388,46 @@ model_params:
                       name: ODEModelWrapper
                       config:
                         autonomous: True
+                        residual_proj_dim: null #${global_params.hidden_size}
                         model:
-                          name: ResidualNetwork
+                          #name: GRUODEDriftCell
+                          #config:
+                          #  hidden_dim: ${global_params.hidden_size}
+                          name: StringMLP
                           config:
-                            n_features: ${global_params.hidden_size}
-                            n_output: ${global_params.hidden_size}
-                            n_hidden: ${global_params.ode_size}
-                            n_layers: 1
-                            dropout: *dropout
-                            activation: GELU
-                            n_heads: 1
-                            norm: True
-                            residual_input: False
+                            code: n${global_params.hidden_size}l${global_params.hidden_size}:${global_params.ode_size}al:${global_params.hidden_size}
+                            activation: *activation
+                          #config:
+                          #  n_features: ${global_params.hidden_size}
+                          #  n_output: ${global_params.hidden_size}
+                          #  n_hidden: ${global_params.ode_size}
+                          #  n_layers: 1
+                          #  dropout: *dropout
+                          #  activation: *activation
+                          #  n_heads: 1
+                          #  norm: True
+                          #  residual_input: False
 
         aggregator: null
         output_network: 
-          name: ResidualNetwork # Partial objects are detected by the encoder and have their dims set appropriately
+          name: ResidualConnection
           config:
-            n_features: ${global_params.hidden_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
-            n_output: ${global_params.hidden_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
-            n_hidden: ${global_params.ode_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
-            n_layers: 1
-            activation: GELU
-            dropout: *dropout
-            norm: True
-            norm_first: True
-            residual_input: True
+            model:
+              name: StringMLP
+              config: 
+                code: n${global_params.hidden_size}lalal
+                activation: *activation
+          #name: ResidualNetwork # Partial objects are detected by the encoder and have their dims set appropriately
+          #config:
+          #  n_features: ${global_params.hidden_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
+          #  n_output: ${global_params.hidden_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
+          #  n_hidden: ${global_params.ode_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
+          #  n_layers: 2
+          #  activation: *activation
+          #  dropout: *dropout
+          #  norm: True
+          #  norm_first: True
+          #  residual_input: True
 
         t_max: 1.0
         N_points: 50
@@ -383,91 +435,130 @@ model_params:
         autoscale_output_time: False
 
     decoder: 
-      name: SpectrumBasisDecoder
+      name: SpectralDecoder
       config:
-        latent_dim: ${sum:[${global_params.latent_dim}]}
-        hidden: 256
-        BAND_EMB_DIM: *sed_size
-        num_basis: 4 # More basis parameters make redshift fits more difficult, or it might be the KL/Energy weights
-        dropout: *dropout
-        band_dropout: 0.0 #625 # (1 - 2*NUM_BANDS/BAND_EMB_DIM), on average each band gets 2 samples
-        activation: GELU
-        nlayers: 2
-        parameter_n_layers: 1
-        residual_parameter_input: True
-        logscale_output: True # This with autoscale_outputs can let the model learn in the original domain of the data
-        norm: True
-        norm_first: True
-        rescale_decoupled_network: False
-        full_spectrum: False
-        weight_bases: False # Right now, the weights act on too much of the latent vector
-        separable: True
-        norm_params: True
-        log_amp_center: 6.0
-        double_sigmoid: False
-        scale_band_embedding: False
-        softmax_time_evolution: False
-        sine_transform: True
-        use_logspace: False
-        norm_band_embedding: False
-        #band_embedding_files: *transmission_filters
-        embedding_expansion: 16
-        time_impulse_first: False
-        embed_freqs: True
-        use_modular_basis: True
-        #wave_min: 1e-3
-        #wave_max: 10.0
-        bandpass_embedding:
-          name: BandPassEmbedding
+        detach_redshift: False
+        offset_model:
+          name: ResidualConnection
           config:
-            bandpass:
-              name: BandIndexMap
+            model:
+              name: StringMLP
+              config: 
+                code: l1:${global_params.hidden_size}alal${global_params.hidden_size}:1
+                activation: *activation
+        amplitude_model:
+          name: ResidualConnection
+          config:
+            model:
+              name: StringMLP
+              config: 
+                code: l1:${global_params.hidden_size}alal${global_params.hidden_size}:1
+                activation: *activation
+        redshift_model:
+          name: ResidualConnection
+          config:
+            model:
+              name: StringMLP
+              config: 
+                code: l1:${global_params.hidden_size}alal${global_params.hidden_size}:1
+                activation: *activation
+        wave_basis:
+          name: RotaryBasis
+          config:
+            model:
+              name: StringMLP
               config:
-                mode: files
-                filedict: *transmission_filters
-            embedding_dim: *sed_size
-            lambda_min: 1e-1
-            lambda_max: 10.0
-            lambda_unit: microns
-            logscale: True
+                code: n${global_params.hidden_size}lalal${global_params.hidden_size}:4
+                activation: *activation
+            num_features: ${sum:[${global_params.latent_dim}, -3]}
+            d_model: ${global_params.hidden_size}
+            dim: -2
+        time_basis:
+          name: ModuleProduct
+          config:
+            model_a:
+              name: RotaryBasis
+              config:
+                model:
+                  name: StringMLP
+                  config:
+                    code: n${global_params.hidden_size}lalal${global_params.hidden_size}:4
+                    activation: *activation
+                num_features: ${sum:[${global_params.latent_dim}, -3]}
+                d_model: ${global_params.hidden_size}
+                dim: -1
+            model_b:
+              name: ImpulseBasis
+              config:
+                model:
+                  name: StringMLP
+                  config:
+                    code: n${global_params.hidden_size}lalal${global_params.hidden_size}:4
+                    activation: *activation
+                num_features: ${sum:[${global_params.latent_dim}, -3]}
+                d_model: ${global_params.hidden_size}
+                impulse_function:
+                  name: DoubleSigmoid2
+                  config:
+                    args: null
+        bandpass_embedding:
+            name: BandPassEmbedding
+            config:
+              bandpass:
+                name: BandIndexMap
+                config:
+                  mode: files
+                  filedict: *transmission_filters
+              embedding_dim: *sed_size
+              lambda_min: 1e-2
+              lambda_max: 100.0
+              lambda_unit: microns
+              logscale: True
+        dof: 3
+        
 
 
 exp_params:
   name: SELDONEnergyClassifierExperiment3
   config:
-    kl_weight: 0.005 #5 #0.01875 #0.00625 # Using beta-vae weight = 0.1 * latent / hidden
-    weight_bands: True 
+    kl_weight: 0.001 #5 #0.01875 #0.00625 # Using beta-vae weight = 0.1 * latent / hidden
+    weight_bands: True
     weight_classes: True
+    weight_by_batch: False # Compute in-batch weights rather than using the data loader
     inverse_transform: True
-    energy_weight:  0.01 #5 #1e-2 # 0.1 * (hidden + num_classes) * 4 / hidden
+    energy_weight:  0.001 #5 #1e-2 # 0.1 * (hidden + num_classes) * 4 / hidden
     scale_delta_by: "detection_flag"
     inverse_scale_reconstruction: False # For 1-1 this would be true, but we want decoded predictions in log space
     fit_redshift: True
+    norm_loss: False
     energy_norm: 0.01 #1e-2
-    temperature: 1.0 #0.07
-    step_size: 0.0001
+    temperature: 0.7 #0.07 # 1.0
+    step_size: 0.0001 #0.0001 # Try 0.0437 for typical distance of 1
+    LeJEPA: False
     loss: 
-      name: FlexibleGaussianLoss
+      name: FlexibleBetaNLLLoss
       config:
         eps: 1e-4
+        beta: 0.0
         #delta: 5.0
     params:
       dataset: LightCurveDataLoader
       figures: []
       optimizer: 
-        name: "NAdam"
+        name: "Adam"
         config:
-          LR: 5e-4 # #0.088 #0.088 #3e-3 # 1/sqrt(hidden)
-          weight_decay: 0.0 #1e-5 #1e-5 #2e-5 #1e-5 #1e-5 # 0.1/hidden^2 #2e-5 #2e-5 #0.0 #2e-5 #0.0 #5e-6 #2.0e-04 #0.0 #2e-5 #0.0 #5e-5 #2e-3 #$0.0 #2e-5 #1e-4 #1e-5 #1e-5 #1 #1 #1e-5
-          #scheduler:
-            #name: CosineAnnealingScheduler
-            #config:
-            #  T_max: 80000
-            #  eta_min: 1e-8
+          LR: 1e-3 # #0.088 #0.088 #3e-3 # 1/sqrt(hidden)
+          betas: [0.9, 0.999]
+          weight_decay: 1e-3 #0.0 #1e-4 #1e-5 #1e-5 #2e-5 #1e-5 #1e-5 # 0.1/hidden^2 #2e-5 #2e-5 #0.0 #2e-5 #0.0 #5e-6 #2.0e-04 #0.0 #2e-5 #0.0 #5e-5 #2e-3 #$0.0 #2e-5 #1e-4 #1e-5 #1e-5 #1 #1 #1e-5
           scheduler:
-            name: SquareRootWarmupScheduler
+            name: CosineAnnealingScheduler
             config:
-              num_warmups: 4000
+              T_max: 80000
+              eta_min: 1e-6
+          #scheduler:
+          #  name: SquareRootWarmupScheduler
+          #  config:
+          #    num_warmups: 4000
     metrics: 
       name: Metrics
       config:
@@ -481,10 +572,10 @@ trainer_params:
   max_epochs: 200000
   accelerator: "auto"
   devices: "auto"
-  gradient_clip_val: 5.0
+  gradient_clip_val: 10.0
   accumulate_grad_batches: 1
   num_nodes: 1
-  strategy: "ddp" #"ddp_find_unused_parameters_true"
+  strategy: "ddp_find_unused_parameters_true"
   log_every_n_steps: 25
   overfit_batches: 0
   check_val_every_n_epoch: 1

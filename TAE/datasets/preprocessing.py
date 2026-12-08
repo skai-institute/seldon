@@ -54,6 +54,10 @@ class NonDetectionDropoutSample(IndexAugmentation):
 
     def transform(self, data, *args):
 
+        N = len(data)
+        if N <= self.min_points:
+            return self.full(data)
+
         assert data.shape[1] == 4, "Error, detection-flags are not in the data"
         augmentation_index = np.nonzero(data[:, 3])[0]
  
@@ -73,6 +77,26 @@ class SparseSample(IndexAugmentation):
             return self.full(data)
         n_samples = np.random.randint(self.min_points, N+1)
         augmentation_index = np.random.choice(N, n_samples, replace=False)
+        return augmentation_index
+
+
+@register_module
+class RandomErase(IndexAugmentation):
+
+
+    def __init__(self, min_points=1, **kwargs):
+        super().__init__(min_points=min_points, **kwargs)
+
+    def transform(self, data, *args):
+
+        N = len(data)
+        if N <= self.min_points:
+            return self.full(data)
+        window_size = np.random.randint(0, N - self.min_points)
+        start = np.random.randint(0, N - window_size)
+        index = self.full(data)
+        mask = (start > index) | (start + window_size < index)
+        augmentation_index = index[mask]
         return augmentation_index
 
 @register_module
@@ -125,7 +149,8 @@ class BandSample(IndexAugmentation):
 
     def transform(self, data, band_index, *args):
 
-        masks = band_index[None, :] == self.bands[:, None]
+        bands = np.unique(band_index.ravel())
+        masks = band_index[None, :] == bands[:, None]
         totals = (masks).sum(axis=1)
         valid_total_positions = np.where(totals >= self.min_points)[0]
         if not len(valid_total_positions):
@@ -137,18 +162,19 @@ class BandSample(IndexAugmentation):
 
 class IndexAugmentationPipeline(IndexAugmentation):
 
-    def __init__(self, *augmentations, min_points=1, max_points=100): 
+    def __init__(self, *augmentations, min_points=1, max_points=100, aggression=0.5): 
         '''Augmentations is a list of augmentation classes'''
         super().__init__(min_points=min_points, max_points=max_points)
         self.augmentations = augmentations
+        self.aggression = max(min(aggression, 0.99), 0.01)
 
     def transform(self, data, *args):
         ''' could make this recursively apply random augmentations until the data gets too small'''
         augmentation = np.random.choice(self.augmentations)
         augmentation_index = augmentation.transform(data, *args)
-        if len(augmentation_index) < self.min_points:
-            import pdb; pdb.set_trace()
-        while (len(augmentation_index) > self.max_points) or (np.random.random() < 0.5):
+        #if len(augmentation_index) < self.min_points:
+        #    import pdb; pdb.set_trace()
+        while (len(augmentation_index) > self.max_points) or (np.random.random() < self.aggression):
             augmentation = np.random.choice(self.augmentations)
             extra_augmentation_index = augmentation.transform(data, *args)
             merged_augmentation_index = self.intersect(augmentation_index, extra_augmentation_index)
@@ -156,6 +182,27 @@ class IndexAugmentationPipeline(IndexAugmentation):
                 augmentation_index = merged_augmentation_index
         return augmentation_index
     
+
+class RandomCrop:
+    # Only works on torch tensors
+
+    def __init__(self, length):
+
+        self.length = length
+
+    def __call__(self, data):
+
+        # if data is 1d, crop along data dim 1 -> 0/-1
+        # if data is 2d, crop along first dim 2 -> 1/-1
+        # if data is 3d, crop along second dim 3 -> 2/-2
+        
+        
+        crop_dim = len(data.shape) - 1
+        output_shape = list(data.shape)
+        output_shape[crop_dim] = self.length
+        window = torch.randint(low=0, high=data.size(dim)-self.length, size=1)
+        return data.flatten(0, crop_dim)[window:].reshape(output_shape)
+
 
 class GumbelTransform:
 
@@ -273,6 +320,20 @@ class MaxTransform:
             new_error = error * self.max_value
             return new_data, new_error
         return new_data
+
+class IdentityTransform:
+
+    def transform(self, data, error=None):
+
+        if error is not None:
+            return data, error
+        return data
+    
+    def inverse_transform(self, data, error=None):
+
+        if error is not None:
+            return data, error
+        return data
 
 class TransformPipeline:
 
