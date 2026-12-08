@@ -9,7 +9,7 @@ from torch.utils.data import TensorDataset, DataLoader, Dataset, random_split
 from pathlib import Path
 from tqdm import tqdm
 import torch
-from torch.utils.data import Dataset
+from torch.utils.data import Dataset, WeightedRandomSampler
 import torch
 from enum import Enum
 from TAE.util import fill_config, extract_curves_from_filtered_data, registry, register_module
@@ -19,13 +19,14 @@ from TAE.datasets.utils import BAND_IDX_MAP
 from TAE.datasets.preprocessing import *
 from TAE.datasets.masking import *
 from TAE.datasets.lightcurve_preprocessor import LightCurvePreprocessor
-from TAE.datasets.lightcurve_dataset import enhanced_collate_fn
+from TAE.datasets.lightcurve_dataset import enhanced_collate_fn_n_views as enhanced_collate_fn
 import pandas as pd
 from TAE.datasets.elasticc_utils import ELAsTiCC_to_Astrophysical_mappings
 import pyarrow
 from pyarrow import parquet
 import matplotlib.pyplot as plt
 import matplotlib.colors as mcolors
+import inspect
 
 "A more flexible Dataloader for arbitrary data that can be instructed for how to interpret files from the config"
 
@@ -34,7 +35,7 @@ OPTIONAL_KEYS = ['class']
 REQUIRED_KEYS = ['class','MJD','FLUXCAL','FLUXCALERR','BAND','PHOTFLAG', 'REDSHIFT_FINAL', "SNID", "REDSHIFT_FINAL_ERR"]
 default_values = dict(
     zip(['MJD','FLUXCAL','FLUXCALERR','BAND','PHOTFLAG', 'REDSHIFT_FINAL', "SNID", "class", "REDSHIFT_FINAL_ERR"],
-    [0.0, 0.0, 0.0, 'g', 0, -9, 0, "Unknown", 1.0])
+    [0.0, 0.0, 0.0, 'g', 0, -9, 0, "Unknown", 0.0])
 
 )
 default_column_map = dict(
@@ -47,6 +48,37 @@ def extract_column_names(parquet_file):
     schema = parquet.read_schema(parquet_file, memory_map=True)
     return list(schema.names)
 
+
+def parse_dataframe(filepath, column_map=None, fill_values=None, conversion_map=None, **kwargs):
+    extension = str(filepath).split('.')[-1]
+    parser = getattr(pd, 'read_'+extension)
+    sig = inspect.signature(parser)
+    parser_kwargs = {key: kwargs[key] for key in sig.parameters.keys() if key in kwargs}
+    other_kwargs = {key: kwargs[key] for key in kwargs if key not in parser_kwargs}
+    column_map = column_map if column_map is not None else default_column_map
+    accessible_columns = set(available_columns) & set(self.column_map.keys())
+    fill_values = fill_values if fill_values is not None else default_values
+    conversion_map = conversion_map if conversion_map is not None else {}
+
+    if extension == 'parquet':
+        available_columns = extract_column_names(path)
+        accessible_columns = set(available_columns) & set(column_map.keys())
+        if 'ELASTICC_class' not in accessible_columns:
+            accessible_columns |= set(['class'])
+            column_map = {key: column_map[key] for key in keys if 'ELASTICC' not in keys} # TEMP WORKAROUND
+            column_map['class'] = 'class'
+        column_map = {key: value for key, value in column_map.items() if key in accessible_columns}
+
+    dataframe = parser(filepath, **parser_kwargs) # Note, for reading specific columns from parquet, use needs to input which
+    dataframe.rename(columns={key:value for key, value in column_map.items() if key in dataframe.columns})
+    for key in REQUIRED_KEYS:
+        if key not in dataframe.columns:
+            if key == 'SNID': fill_values[key] = np.arange(len(dataframe))
+            dataframe[key] = fill_values[key]
+        if key in conversion_map:
+            dataframe[key] = dataframe[key].map(lambda x: conversion_map[key].get(x, x))
+
+    return dataframe
 
 @register_module
 class FlexibleLightCurveDataLoader(pl.LightningDataModule):
@@ -208,6 +240,14 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
                 return (f & saturation_flag) ^ saturation_flag
             else:
                 return (f & selected_flags) * ((f & saturation_flag) ^ saturation_flag)
+
+        def filter_large_dt(t, dt_max=360):
+            dt = t[1:] - t[:-1]
+            keep = dt < dt_max
+            filter = np.ones_like(t, dtype=bool)
+            if np.any(~keep):
+                filter[:np.argwhere(~keep)[-1][0]+1] = False
+            return filter
         
         flags = df['PHOTFLAG'].to_numpy()
         df['nobs'] = [int(np.count_nonzero(include_point(np.asarray(f), False).astype(bool))) for f in flags]
@@ -217,6 +257,7 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
         print(f'Largest number of detections was {max_obs}', file=sys.stderr)
 
         kept_flags = [include_point(np.asarray(f)).astype(bool) for f in df['PHOTFLAG'].to_numpy()]
+        kept_flags = [filter_large_dt(t) & kept_flag for t, kept_flag in zip(df['MJD'].to_numpy(), kept_flags)]
 
 
         MJD_arr      = df['MJD'].to_numpy()
@@ -231,6 +272,10 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
         df['BAND_clean']       = [np.asarray(x)[m0] for x,  m0 in zip(BAND_arr,    kept_flags)]
         df['PHOTFLAG_clean']   = [np.asarray(x)[m0] for x,  m0 in zip(PHOTFLAG_arr,    kept_flags)]
         df['detection_flag_clean']   = [np.asarray(x)[m0] > 0 for x,  m0 in zip(PHOTFLAG_arr,    kept_flags)]
+        df['nobs'] = [(m==4096).sum() for m in df['PHOTFLAG_clean'].to_numpy()]
+        df = df[df['nobs'] >= self.min_points]
+
+        print(f"After Quality Filtering, Dataframe has {len(df)} entries", file=sys.stderr)
 
         if not self.group_classes:
             if (df['ELASTICC_class'].isnull()).any() and 'class' in df.columns:
@@ -240,8 +285,8 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
 
         df = df.drop(columns=['MJD','FLUXCAL','FLUXCALERR','BAND'])
 
-        self.full_light_curves = df
-        self.full_class_names = df['class'].to_list() #self.manager.list(df['class'].to_list())
+        self.full_light_curves = df.dropna()
+        self.full_class_names = self.full_light_curves['class'].to_list() #self.manager.list(df['class'].to_list())
         assert len(self.full_light_curves), f"No Valid Light Curves Found:{df}\nPHOTFLAGS was {flags}\ninclude_non_detections was {self.include_non_detections}"
         
     def setup(self, *args, **kwargs):
@@ -298,6 +343,9 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
             [train_size, val_size, test_size],
             generator=torch.Generator().manual_seed(42),
         )
+        if self.balance_class_samples:
+            self.train_sample_class_weights = self.sample_class_weights[self.train_data.indices]
+            self.val_sample_class_weights = self.sample_class_weights[self.val_data.indices]
         self.val_generator = torch.Generator().manual_seed(42)
         self.is_set_up = True
         
@@ -310,7 +358,9 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
 
         
             self.class_map = {}#self.manager.dict()
-            self.class_map.update(dict(zip(sorted(self.class_label_names), range(len(self.class_label_names)))))
+            class_label_names = [name for name in self.class_label_names if 'Unknown' != name]
+            self.class_map.update(dict(zip(sorted(class_label_names), range(len(class_label_names)))))
+            self.class_map['Unknown'] = -1
         
         self.label2class = {}#self.manager.dict()
         self.label2class.update(dict(zip(self.class_map.values(), self.class_map.keys())))
@@ -320,6 +370,8 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
 
         self.class_weights = {}#self.manager.dict()
         self.class_weights.update({key: len(self.full_class_names)/self.class_counts[key]/len(self.class_label_names) for key in self.class_counts})
+
+        self.sample_class_weights = np.array([self.class_weights[c] for c in self.full_class_names])
 
     def init_meta_data(self):
 
@@ -399,7 +451,7 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
             ]
         elif self.mode == 'parquet':
             self.band_array = [
-                np.array([self.band_index_map[x.lower() if len(x)==1 else x] for x in self.full_light_curves.iloc[i]["BAND_clean"]])
+                np.array([self.band_index_map[x.lower()] for x in self.full_light_curves.iloc[i]["BAND_clean"]])
                 for i in tqdm(range(len(self.full_light_curves)), desc="Mapping Bands to Indices")
             ]
         if self.band_weights is None:
@@ -440,10 +492,14 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
         )
 
     def train_dataloader(self):
+        if self.balance_class_samples:
+            sampler = WeightedRandomSampler(self.train_sample_class_weights, len(self.train_data))
+        else:
+            sampler = None
         return DataLoader(
             self.train_data,
             batch_size=self.batch_size,
-            shuffle=True,
+            shuffle=not self.balance_class_samples,
             num_workers=self.num_workers,
             collate_fn=enhanced_collate_fn,
             pin_memory=self.pin_memory,
@@ -451,9 +507,14 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
             prefetch_factor=self.prefetch_factor,
             drop_last=True,
             in_order=True,
+            sampler=sampler,
         )
 
     def val_dataloader(self):
+        if self.balance_class_samples:
+            sampler = WeightedRandomSampler(self.val_sample_class_weights, len(self.val_data), generator=torch.Generator().manual_seed(42))
+        else:
+            sampler = None
         return DataLoader(
             self.val_data,
             batch_size=self.batch_size,
@@ -461,11 +522,13 @@ class FlexibleLightCurveDataLoader(pl.LightningDataModule):
             num_workers=self.num_workers,
             collate_fn=enhanced_collate_fn,
             pin_memory=self.pin_memory,
-            persistent_workers=self.persistent_workers,
+            persistent_workers=False,
             prefetch_factor=self.prefetch_factor,
             drop_last=True,
             worker_init_fn=seed_worker,
-            #generator=self.val_generator,
+            sampler=sampler,
+            in_order=True,
+            generator=torch.Generator().manual_seed(42),
         )
 
     def test_dataloader(self):

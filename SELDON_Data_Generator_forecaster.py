@@ -69,7 +69,7 @@ def megabatch_outputs(n_samples, times, band_idx=None):
     return times, bands
 
 
-def split_batches(batch_size=512, *args):
+def split_batches(batch_size=32, *args):
 
     length = len(args[0])
     n_chunks = length // batch_size
@@ -135,13 +135,13 @@ def batch_stream(batch, experiment, N_times=200): # Do this for 1 of N_samples, 
 
         yield {'encoder_inputs':encoder_inputs, 'decoder_inputs':decoder_inputs, 'meta_data':meta_data}
 
-def batch_stream_limited(batch, experiment, N_times=200, max_length=2048):
+def batch_stream_limited(batch, experiment, N_times=200, max_length=512):
 
     collection = {}
     total_length = 0
     for item in batch_stream(batch, experiment, N_times):
         total_length += item['meta_data']['length'][0]
-        if total_length > max_length:
+        if total_length > max_length and len(collection):
             total_length = 0
             yield collection
             collection = {}
@@ -153,6 +153,7 @@ def batch_stream_limited(batch, experiment, N_times=200, max_length=2048):
                 #import pdb; pdb.set_trace()
                 collection[key] = collate_tensors([collection[key], item[key]])
     if len(collection): # Make sure we get the stragglers
+        
         yield collection
         
 def evaluate_batch_collection(collection, experiment):
@@ -160,17 +161,23 @@ def evaluate_batch_collection(collection, experiment):
     model = experiment.model
     device = experiment.device
     with torch.inference_mode():
+        
         encoder_inputs = collection['encoder_inputs']
         decoder_inputs = collection['decoder_inputs']
         N_times = decoder_inputs['times'].shape[1] // 6
         N_samples = len(encoder_inputs['x_input'])
 
-        memory = model.encoder(encoder_inputs['x_input'].to(device),
+        memory, encoded_sequence = model.encoder(encoder_inputs['x_input'].to(device),
                                encoder_inputs['band_idx'].to(device),
                                mask=encoder_inputs['in_sample_mask'].to(device),
         )
-        latent = model.variational_component(memory)
-        z = latent['z_mean']
+        z_mean, z_sigma = model.distribution_model(memory)
+        z_sample = model.approximate_posterior.sample(z_mean, z_sigma)
+        latent = {'z_mean':z_mean, 'z_sigma':z_sigma}
+        z = z_sample if model.training and model.variational else z_mean
+        
+        #latent = model.approximate_posterior(memory)
+        #z = latent['z_mean']
         z_dec = model.encode(encoder_inputs['x_input'].to(device),
                                encoder_inputs['band_idx'].to(device),
                                mask=encoder_inputs['in_sample_mask'].to(device),
@@ -383,7 +390,7 @@ if __name__ == "__main__":
     data_cfg = OmegaConf.load(first_config_file)
     data_cfg['dataset']['config']['num_workers'] = 1
     data_cfg['dataset']['config']['augmentations'] = ['FullSample']
-    data_cfg['dataset']['config']['batch_size'] = 512
+    data_cfg['dataset']['config']['batch_size'] = 1
     data_cfg['dataset']['config']['max_points'] = data_cfg['dataset']['config']['max_length']
 
     data_cfg = fill_config(data_cfg)
@@ -403,7 +410,7 @@ if __name__ == "__main__":
         cfg = OmegaConf.load(config_file)
         cfg['dataset']['config']['num_workers'] = 1
         data_cfg['dataset']['config']['augmentations'] = ['FullSample']
-        data_cfg['dataset']['config']['batch_size'] = 512
+        data_cfg['dataset']['config']['batch_size'] = 1
         data_cfg['dataset']['config']['max_points'] = data_cfg['dataset']['config']['max_length']
 
         cfg = fill_config(cfg)
@@ -475,7 +482,7 @@ if __name__ == "__main__":
                 meta_data=data.meta_data,
                 **data.kwargs
             )
-            data.dataset.force_zero_non_detections = True
+            data.dataset.force_zero_non_detections = False
             data.dataset.resample = False
             data.test_data = data.dataset
             data.flux_stats = flux_stats
@@ -503,9 +510,10 @@ if __name__ == "__main__":
             batch_stem = f"{cfg['logging_params']['name']}_{Path(args.data).stem}_{k}"
             for i, batch in tqdm(enumerate(data_loader), total=len(data_loader), desc=f'Processing {config_path.name}', leave=False):
                 all_outputs[str(i)] = {}
-                for j, collection in enumerate(batch_stream_limited(batch, experiment, N_times=N_times, max_length=2048)):
+                for j, collection in enumerate(batch_stream_limited(batch, experiment, N_times=N_times, max_length=512)):
                     #outputs = evaluate_batch_collection(collection, experiment)
-                    outputs = generate_dataframes(evaluate_batch_collection(collection, experiment))
+                    with torch.no_grad():
+                        outputs = generate_dataframes(evaluate_batch_collection(collection, experiment))
                     if i == 0:
                         dataframes = {key: [outputs[key]] for key in outputs}
                     else:

@@ -10,7 +10,6 @@ from TAE.models.scheduler import (
     ConstrainedExponentialSchedulerMaLagrange,
     SquareRootWarmupScheduler
 )
-from TAE.models.vae_label import VAELabel
 from TAE.models.autoencoders import Autoencoder, BandAwareAutoencoder, StudentGRUMasked
 from TAE.util import registry
 from TAE.models.ModelNN import *
@@ -20,6 +19,10 @@ from TAE.models.embeddings import *
 from TAE.models.seldon import *
 from TAE.energy import *
 from TAE.finetuning import LoRATuner
+try:
+    from TAE.i2sb.model import *
+except ImportError: # Currently, non-public code
+    pass
 
 # from TAE.experiments.autoencoder_experiment import Experiment, AutoencoderExperiment
 

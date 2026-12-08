@@ -1,12 +1,14 @@
-name: tae
+name: seldon
 channels:
   - conda-forge
+  - nvidia
   - http://ssb.stsci.edu/astroconda
 dependencies:
   - python=3.12
+  - libstdcxx-ng
   - pytorch-gpu
-  - pytorch=2.7.1
-  - lightning=2.5.2
+  - pytorch #=2.7.1
+  - lightning #=2.5.2
   # lightning=2.5.2 pulls pytorch-lightning as an unbounded transitive dep;
   # without >=2 the solver can pick 1.x which uses the removed np.Inf and
   # rejects modern LR schedulers.
@@ -23,9 +25,10 @@ dependencies:
   - tensorboard
   - h5py
   - pip
+  
   - pip:
     - umap-learn
+    - sncosmo
     - torch_optimizer
     - git+https://github.com/martenlienen/torchode
-    - torchdiffeq
     - safetensors

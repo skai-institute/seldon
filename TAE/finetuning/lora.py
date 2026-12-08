@@ -170,6 +170,8 @@ class LoRATuner(nn.Module):
 
         substitutions = {}
         for name, module in self.model.named_modules(remove_duplicate=False):
+            if 'attention' in name:
+                continue
             if isinstance(module, nn.Linear) or (self.hit_convs and isinstance(module, nn.Conv1d)):
                 if '.l1' not in name and '.l2' not in name:
                     # Be careful to infinitely add lora parameters
@@ -210,6 +212,8 @@ class LoRATuner(nn.Module):
         substitutions = {}
 
         for name, module in self.model.named_modules(remove_duplicate=False):
+            if 'attention' in name:
+                continue
             if isinstance(module, LoRA):
                 new_weight = module.get_fused_weights()
                 new_linear = self.linear_cache[name.replace('.', '__')]

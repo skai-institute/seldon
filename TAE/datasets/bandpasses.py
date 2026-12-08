@@ -64,22 +64,44 @@ class BandPass(dict):
         self.unit = 'microns'
 
     @classmethod
-    def from_sncosmo(cls):
+    def from_sncosmo(cls, legacy_names=False, bands=None):
+        '''
+        # legacy_names add the following aliases for bands:
+        u : lsstu
+        g : lsstg
+        r : lsstr
+        i : lssti
+        z : lsstz
+        y : lssty
+
+        bands is a list of bands to limit the set to
+        '''
 
         import sncosmo
         from sncosmo.bandpasses import _BANDPASSES as bandpasses
-        primary_filter_keys = [key for key in sorted(bandpasses._primary_loaders, key=lambda x: x[0])]
-        loader_to_key = {id(bandpasses._loaders[key]): key for key in primary_filter_keys}
+        if legacy_names:
+            for band_name in 'urgizy':
+                band = sncosmo.get_bandpass("lsst"+band_name)
+                sncosmo.register(band, band_name, force=True)
 
-        alias_keys = [i for i in bandpasses._loaders.keys() if i not in primary_filter_keys]
-        alias_to_key = {key[0]: loader_to_key[id(bandpasses._loaders[key])][0] for key in alias_keys}
+        primary_filter_keys = [key for key in sorted(bandpasses._primary_loaders, key=lambda x: x[0])]
+        if bands is not None:
+            for band in bands:
+                sncosmo.get_bandpass(band)
+            primary_filter_keys = [key for key in primary_filter_keys if key[0] in bands]
+        loader_to_key = {bandpasses._instances[key].name: key for key in primary_filter_keys}
+        if bands is not None:
+            alias_keys = [i for i in bandpasses._instances.keys() if (i not in primary_filter_keys and i[0] in bands)]
+        else:
+            alias_keys = [i for i in bandpasses._instances.keys() if i not in primary_filter_keys]
+        alias_to_key = {key[0]: loader_to_key[bandpasses._instances[key].name] for key in alias_keys}
         primary_key_names = sorted([name for name, version in primary_filter_keys])
         band_to_index = dict(zip(*list(zip(*enumerate(primary_key_names)))[::-1]))
-        band_to_index.update({key:band_to_index[alias_to_key[key]] for key in alias_to_key})
+        band_to_index.update({key:band_to_index[alias_to_key[key][0]] for key in alias_to_key}) # band name -> index
+
         num_bands = len(primary_key_names)
         index_to_filter = {band_to_index[key]: sncosmo.get_bandpass(key) for key in primary_key_names}
-        index_to_filter = {key: (value.wave, value.trans) for key, value in index_to_filter.items()}
-
+        index_to_filter = {key: (value.wave, value.trans) for key, value in index_to_filter.items()} # Index -> Filter Values
         new_bandpass = cls(**band_to_index)
         new_bandpass.num_bands = num_bands
         new_bandpass.index_to_filter = index_to_filter

@@ -119,6 +119,26 @@ class FlexibleGaussianLoss:
         return self.loss(input, target, var)
 
 @register_module
+class FlexibleBetaNLLLoss:
+
+    def __init__(self, 
+                 eps: float = 1e-6, 
+                 beta=0.5
+                 ):
+        super().__init__()
+        self.loss = nn.GaussianNLLLoss(full=True, reduction='none', eps=eps)
+        self.eps = eps
+        self.beta = beta
+
+    def __call__(self, input, target, sigma, *args):
+
+        var = torch.square(sigma)
+        if sigma.requires_grad:
+            return self.loss(input, target, var)*var.detach()**self.beta
+        else:
+            return self.loss(input, target, var)
+
+@register_module
 class FlexibleHuberLoss(nn.Module):
 
     def __init__(self, 
@@ -283,3 +303,23 @@ class MaskedHuberLoss(nn.Module):
         loss = (pad_mask * loss).sum(1) / (pad_mask.sum(1) + self.eps) 
 
         return loss
+
+
+def sigreg_loss(x, weights=None, num_slices=256):
+
+        with torch.no_grad():
+            A = torch.randn((x.shape[1], num_slices), device=x.device, dtype=x.dtype)
+            A /= A.norm(p=2, dim=0)
+            t = torch.linspace(-5, 5, 17, device=x.device)
+            exp_f = torch.exp(-0.5*t*t)
+        x_t = (x @ A).unsqueeze(2) * t # B x M x T
+        if weights is not None:
+            sin_x_t = torch.sin(x_t) * weights[:, None, None]
+            cos_x_t = torch.cos(x_t) * weights[:, None, None]
+        else:
+            sin_x_t = torch.sin(x_t)
+            cos_x_t = torch.cos(x_t)
+        err = err = (sin_x_t.mean(0).square() + (cos_x_t.mean(0) - exp_f).square()).mul(exp_f)
+        N = x.size(0)
+        T = torch.trapz(err, t, dim=1)*N
+        return T

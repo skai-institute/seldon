@@ -1,0 +1,513 @@
+band_names:
+- u
+- g
+- r
+- i
+- z
+- y
+- lsstu
+- lsstg
+- lsstr
+- lssti
+- lsstz
+- lssty
+- ztfg
+- ztfr
+- ztfi
+- ps1::g
+- ps1::r
+- ps1::i
+- ps1::z
+- ps1::y
+- desu
+- desg
+- desr
+- desi
+- desz
+- desy
+- f062
+- f087
+- f106
+- f129
+- f146
+- f158
+- f184
+- f213
+- f150w
+- f115w
+- f200w
+- f277w
+- f356w
+- f444w
+
+dataset:
+  name: FlexibleLightCurveDataLoader
+  config:
+    #lightcurve_path: /projects/ncsa/caps/skai/data/YSE_DR1.parquet
+    lightcurve_path: 
+      - /projects/ncsa/caps/skai/data/ELAsTiCC/complete.parquet
+      - /projects/ncsa/caps/skai/data/roman.parquet
+      - /projects/ncsa/caps/skai/data/sassafrass_phot_seldon.parquet
+      #- /projects/ncsa/caps/skai/data/jets_seldon.parquet
+      #- /projects/ncsa/caps/skai/data/ZTF_DR2.parquet
+      #- /projects/ncsa/caps/skai/data/CSPII_DR3.parquet
+      #- /projects/ncsa/caps/skai/data/YSE_DR1.parquet
+      #- /projects/ncsa/caps/skai/data/all_decam_lightcurves_processed.parquet
+      #- /projects/ncsa/caps/skai/data/ComCam.parquet
+      #- /projects/ncsa/caps/skai/data/jwst.parquet
+    fine_tune_data: null
+    zero_point_flux: 1.0 # 10^(-0.4*12.5), zp_mag of 15
+    class_mapping:
+      "SNIIP" : "SNII"
+      "SNIIL" : "SNII"
+      "snia-cosmo-norm" : "SNIa"
+      "snia" : "SNIa"
+      "snia-cosmo-91t" : "SNIa"
+      "snia-pec-03fg" : "SNIa"
+      "snia-cosmo-norm/99aa" : "SNIa"
+      "snia-cosmo-norm/04gs" : "SNIa"
+      "snia-pec-91bg" : "SNIa"
+      "snia-cosmo-99aa/91t" : "SNIa"
+      "snia-cosmo-99aa" : "SNIa"
+      "snia-pec-02es" : "SNIa"
+      "snia-pec-iax" : "SNIax"
+      "snia-pec-csm" : "SNIa"
+      "snia-pec-00cx" : "SNIa"
+      "snia-pec-19yvq" : "SNIa"
+      "snia-91bg/86G" : "SNIa"
+      "snia-pec-18byg" : "SNIa"
+      "SNIa" : "SNIa"
+      "SN Ibn" : "SNIb/c"
+      "SN Ic" : "SNIb/c"
+      "NA" : "Unknown_"
+      "SN Ia-norm" : "SNIa"
+      "SN Ia-91T-like" : "SNIa"
+      "SN II" : "SNII"
+      "TDE" : "TDE"
+      "SN IIb" : "SNIIb"
+      "SN IIn" : "SNIIn"
+      "SN Ia-CSM" : "SNIa"
+      "SN Ia-SC" : "SNIa"
+      "SN" : "Unknown"
+      "LBV" : "LBV"
+      "SN Ib" : "SNIb/c"
+      "Other" : "Unknown_"
+      "SN Ic-BL" : "SNIb/c"
+      "LRN" : "LRN"
+      "SN Iax" : "SNIax"
+      "SN Ia-91bg-like" : "SNIa"
+      "SLSN-II" : "SLSN"
+      "SLSN-I" : "SLSN"
+      "SN Ib-pec" : "SNIb/c"
+      "Unknown" : "Unknown"
+      "CCSN" : "CCSN"
+      "SNIa-91bg" : "SNIa"
+      "SNIax" : "SNIax"
+      "ILOT" : "ILOT"
+      "KN" : "KN"
+      "PISN" : "PISN"
+      "AGN" : "AGN"
+      "Fixedmag" : "Unknown_" # Ignore
+      "SNII-NMF" : "SNII"
+      "SNIc-Templates" : "SNIb/c"
+      "CART" : "CART"
+      "EB" : "EB"
+      "SNIc+HostXT_V19" : "SNIb/c"
+      "d-Sct" : "Delta Scuti"
+      "SNIb-Templates" : "SNIb/c"
+      "SNIIb+HostXT_V19" : "SNIIb"
+      "SNIcBL+HostXT_V19" : "SNIb/c"
+      "CLAGN" : "AGN"
+      "Cepheid" : "Cepheid"
+      "SLSN-I+host" : "SLSN"
+      "SNIIn-MOSFIT" : "SNIIn"
+      "SNII+HostXT_V19" : "SNII"
+      "SLSN-I_no_host" : "SLSN"
+      "SNII-Templates" : "SNII"
+      "SNIa-SALT3" : "SNIa"
+      "KN_K17" : "KN"
+      "SNIIn+HostXT_V19" : "SNIIn"
+      "dwarf-nova" : "Dwarf Novae"
+      "uLens-Binary" : "uLens"
+      "RRL" : "RR Lyrae"
+      "Mdwarf-flare" : "M-dwarf Flare"
+      "KN_B19" : "KN"
+      "uLens-Single-GenLens" : "uLens"
+      "SNIb+HostXT_V19" : "SNIb/c"
+      "uLens-Single_PyLIMA" : "uLens"
+      "SNIb/c" : "SNIb/c"
+      "SNII" : "SNII"
+      "SLSN" : "SLSN"
+      "Delta Scuti" : "Delta Scuti"
+      "SNIIb" : "SNIIb"
+      "SNIIn" : "SNIIn"
+      "Dwarf Novae" : "Dwarf Novae"
+      "uLens" : "uLens"
+      "RR Lyrae" : "RR Lyrae"
+      "M-dwarf Flare" : "M-dwarf Flare"
+      "SN Ia" : "SNIa"
+      "SN Icn": "SNIb/c"
+      "unknown" : "Unknown_"
+      "SN I" : "Unknown"
+    class_filter: 
+      - 'SNIa'        
+      - 'SNII'
+      - 'SNIIb'
+      - 'SNIIn'
+      - 'SNIb/c'
+      - 'SNIax'
+      - 'SLSN'
+      - 'KN'
+      - 'ILOT'
+      - 'PISN'
+      - 'CART'
+      - 'TDE'
+      - 'EB'
+      - 'Delta Scuti'
+      - 'RR Lyrae'
+      - 'Dwarf Novae'
+      - 'Cepheid'
+    flux_normalization: null
+    time_normalization: std
+    min_points: 8
+    max_points: 256
+    max_length: 384
+    aggression: 0.9
+    augmentations: 
+      - FullSample
+      - CutOffSample
+      - BandSample
+      - BandSample
+      - BandSample
+      - BandSample
+      - CutOnSample
+      - SparseSample
+      - RandomErase
+      - RandomErase
+      - RandomErase
+      - RandomErase
+      - NonDetectionDropoutSample
+    batch_size: 512
+    num_workers: 16
+    mode: parquet
+    #test_run: False
+    t_max: 1.0 #365.0 #20.0 #"infer" #20.0
+    resample: True
+    random_rescale: True
+    log_flux: False
+    include_non_detections: True
+    include_meta_data: True
+    t_offset: 0.0
+    group_classes: True
+    zero_non_detections: False
+    pin_memory: True
+    force_zero_non_detections: False
+    balance_class_samples: True
+    #min_obs_fraction: 0.0
+    num_views: 4
+    band_index_map:
+      name: BandIndexMap
+      config:
+        mode: sncosmo
+        legacy_names: True
+        bands: ${band_names}
+
+global_params:
+  hidden_size: &hidden_size 256
+  latent_dim: &latent_dim 6
+  dropout: &dropout 0.01
+  sed_size: &sed_size 2048
+  ode_size: &ode_size 256
+  activation: &activation GELU
+  num_basis: &num_basis 4
+
+model_params:
+  name: ModularSELDONModel
+  config:
+    init: True
+    variational: True
+    num_classes: 17
+    from_memory: True
+    class_embedding:
+      name: Embedding
+      config:
+        num_embeddings: ${model_params.config.num_classes}
+        embedding_dim: 32
+    embedder:
+      name: ModularSELDONLightCurveEmbedding
+      config:
+        output_dim: ${global_params.hidden_size} # Needed as a reference
+        mode: cat
+        flux_embedding:
+          name: Identity
+          config: {}
+        flux_error_embedding:
+          name: Identity
+          config: {}
+        time_embedding:
+          name: Identity
+          config: {}
+        meta_data_embedding: null
+        #  name: Embedding
+        #  config:
+        #    num_embeddings: 2
+        #    embedding_dim: 2
+        #    scale_grad_by_freq: True
+        band_embedding:
+          name: AttentiveBandPassEmbedding
+          config:
+            bandpass:
+              name: BandIndexMap
+              config:
+                mode: sncosmo
+                legacy_names: True
+                bands: ${band_names}
+            output_dim: 32
+            dropout: *dropout
+            max_norm: False
+            embedding_dim: *sed_size
+            embed_dim: ${global_params.hidden_size}
+            num_heads: 8
+            lambda_min: 1e-2
+            lambda_max: 100.0
+            optimize_memory: True
+            activation: *activation
+        aggregator_module:
+          name: StringMLP
+          config: #{}
+            code: l35:${global_params.hidden_size}
+            activation: *activation
+          #config: {}
+          #name: ResidualNetwork
+          #config:
+          #  n_features: ${model_params.config.embedder.config.output_dim}
+          #  n_output: ${model_params.config.embedder.config.output_dim}
+          #  n_hidden: ${global_params.hidden_size}
+          #  n_layers: 1
+          #  dropout: 0.0
+          #  activation: GELU
+          #  n_heads: 1
+          #  norm: true
+          #  residual_input: true
+
+    encoder:
+      name: SELDONEncoder
+      config:
+        rnn:
+          name: RopeSetTransformer
+          config:
+            d_model: ${global_params.hidden_size}
+            dim_feedforward: ${sum:[${global_params.hidden_size}, ${global_params.hidden_size}]}
+            num_layers: 6
+            num_heads: 8
+            dropout: *dropout
+        #  name: RNNODEEncoderV2
+        #  config:
+        #    use_class_token: false
+        #    rnn_ode_cell:
+        #      name: RNNODECell
+        #      config:
+        #        rnn_cell:
+        #          name: LNGRUCell
+        #          config:
+        #            input_size: ${global_params.hidden_size}
+        #            hidden_size: ${global_params.hidden_size}
+        #        ode_solver:
+        #          name: ODESolver
+        #          config:
+        #            use_fixed_solver: true
+        #            fixed_solver_steps: 1
+        #            ode_net:
+        #              name: ODEModelWrapper
+        #              config:
+        #                autonomous: true
+        #                model:
+        #                  name: ResidualNetwork
+        #                  config:
+        #                    n_features: ${global_params.hidden_size}
+        #                    n_output: ${global_params.hidden_size}
+        #                    n_hidden: ${global_params.hidden_size}
+        #                    n_layers: 1
+        #                    dropout: *dropout
+        #                    activation: *activation
+        #                    n_heads: 1
+        #                    norm: true
+        #                    residual_input: false
+
+    energy_model:
+      name: EnergyBasedModel
+      config:
+        model:
+          name: ResidualNetwork
+          config:
+            n_features: ${sum:[${global_params.hidden_size}, ${model_params.config.class_embedding.config.embedding_dim}]}
+            n_output: 1
+            n_hidden: ${global_params.hidden_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
+            n_layers: 2
+            activation: *activation
+            dropout: *dropout
+            norm: True
+        sampler:
+          name: MarginalizedCategoricalLangevinSampler
+          config:
+            prior: null
+            model: null
+            latent_dim: ${global_params.hidden_size}
+            num_classes: ${model_params.config.num_classes}
+            sample_size: ${dataset.config.batch_size}
+
+    distribution_model:
+      name: NormalDistributionModel
+      config:
+        input_dim: ${global_params.hidden_size}
+        output_dim: ${global_params.latent_dim}
+        epsilon: 1e-6
+
+    uq_net:
+      name: ResidualNetwork # Partial objects are detected by the encoder and have their dims set appropriately
+      config:
+        n_features: ${sum:[${model_params.config.embedder.config.band_embedding.config.output_dim}, ${global_params.latent_dim}, 2]} # Need two factors of latent dim to include z_sigma
+        n_output: 1 
+        n_hidden: ${global_params.ode_size} # Again, same as embedder.output_dim, dims are ignored for Partial types
+        n_layers: 2
+        activation: *activation
+        dropout: *dropout
+        norm: True
+
+    preprocessor:
+      name: DefaultSELDONPreprocessor
+      config:
+        zero_point: 10.0
+        time_scale: 365.25
+
+    decoder: 
+      name: ModularSpectrumDecoder
+      config:
+        time_decoder:
+          name: SpectrumBasisTimeComponentDecoder
+          config:
+            concatenate_coordinates: False
+            add_coordinates: True
+            positional_encoding:
+              name: PositionalEncoding1D
+              config:
+                d_model: ${global_params.latent_dim}
+                temperature: 10000.0
+                dropout: *dropout
+            compute_log: True
+            model:
+              name: StringMLP
+              config:
+                code: l${global_params.latent_dim}:${global_params.hidden_size}alal:${global_params.num_basis}
+                activation: *activation
+        wavelength_decoder:
+          name: SpectrumBasisWavelengthComponentDecoder
+          config:
+            concatenate_coordinates: False
+            add_coordinates: True
+            positional_encoding:
+              name: PositionalEncoding1D
+              config:
+                d_model: ${global_params.latent_dim}
+                temperature: 10000.0
+                dropout: *dropout
+            compute_log: True
+            model:
+              name: StringMLP
+              config:
+                code: l${global_params.latent_dim}:${global_params.hidden_size}alal:${global_params.num_basis}
+                activation: *activation
+        redshift_decoder:
+          name: StringMLP
+          config:
+            code: l${global_params.latent_dim}:${global_params.hidden_size}al${global_params.hidden_size}:1
+            activation: *activation
+        amplitude_decoder:
+          name: StringMLP
+          config:
+            code: l${global_params.latent_dim}:${global_params.hidden_size}al${global_params.hidden_size}:1
+            activation: *activation
+        offset_decoder:
+          name: StringMLP
+          config:
+            code: l${global_params.latent_dim}:${global_params.hidden_size}al${global_params.hidden_size}:1
+            activation: *activation
+
+exp_params:
+  name: ModularSELDONExperiment
+  config:
+    reconstruction_weight: 0.0 #1.0 #1e-2
+    elbo_weight: 0.0 #0.005
+    energy_weight: 0.0 #0.005
+    lejepa_weight: 1.0
+    i2sb_weight: 0.0
+    redshift_weight: 0.0 #1.0 #1.0
+    energy_norm: 0.1 #0.1
+    weight_bands: False
+    weight_classes: False
+    weight_by_batch: False
+    temperature: 1.0
+    step_size: 0.01
+    num_steps: 60
+    freeze_layers: null
+      #- "model.decoder"
+      #- "model.distribution_model"
+      #- "model.energy_model"
+    preprocess_reconstruction_loss: False
+    params:
+      optimizer: 
+        name: "LinearWarmupOptimizer"
+        config:
+          optimizer: Adam
+          optimizer_kwargs:
+            lr: 1e-3
+            betas: [0.9, 0.999]
+            weight_decay: 1e-5
+            decoupled_weight_decay: True
+          num_warmup_steps: 20000
+          scheduler:
+            name: CosineAnnealingScheduler
+            config:
+              T_max: 200000
+              eta_min: 0.0
+      #optimizer: 
+      #  name: "Adam"
+      #  config:
+      #    LR: 3e-4 # #0.088 #0.088 #3e-3 # 1/sqrt(hidden)
+      #    betas: [0.9, 0.999]
+      #    weight_decay: 1e-5 #0.0 #1e-4 #1e-5 #1e-5 #2e-5 #1e-5 #1e-5 # 0.1/hidden^2 #2e-5 #2e-5 #0.0 #2e-5 #0.0 #5e-6 #2.0e-04 #0.0 #2e-5 #0.0 #5e-5 #2e-3 #$0.0 #2e-5 #1e-4 #1e-5 #1e-5 #1 #1 #1e-5
+      #    scheduler:
+      #      name: CosineAnnealingScheduler
+      #      config:
+      #        T_max: 80000
+      #        eta_min: 1e-6
+
+trainer_params:
+  max_epochs: -1 #200000
+  max_steps: 220000
+  accelerator: "auto"
+  devices: "auto"
+  gradient_clip_val: 0.5 #null # 3.0 #null #10.0
+  gradient_clip_algorithm: "norm"
+  accumulate_grad_batches: 1
+  num_nodes: 1
+  strategy: auto #"ddp_find_unused_parameters_true"
+  log_every_n_steps: 25
+  overfit_batches: 0
+  check_val_every_n_epoch: 1
+  #track_grad_norm: 2
+  detect_anomaly: False
+  resume_from_checkpoint: null
+  precision: 32
+  deterministic: True
+  benchmark: False
+  #overfit_batches: null
+  #check_val_every_n_epoch: 10
+  #resume_from_checkpoint: "/scratch/jackob/logs/BandAwareDeepSetGRUODEVAE_512_128_128/version_5/checkpoints/epoch=65-val_loss=1.01.ckpt"
+  #num_sanity_val_steps: 4
+  #detect_anomaly: True
+
+logging_params:
+  manual_seed: 42
+  save_dir: "/projects/ncsa/caps/skai/software/Transient-Foundation-Model/logs/"
+  name: "SELON_2.0"

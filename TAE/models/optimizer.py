@@ -5,87 +5,6 @@ from torch import optim
 from TAE.models.scheduler import SquareRootWarmupScheduler
 from TAE.util import register_module
 
-
-# from models.scheduler import CosineWarmupScheduler
-
-'''
-class RAdam:
-    def __init__(
-        self,
-        LR: float,
-        betas: typing.Tuple[float, float] = (0.9, 0.99999),
-        eps: float = 1e-8,
-        weight_decay: float = 0,
-    ):
-        self.lr = LR
-        self.betas = betas
-        self.eps = eps
-        self.weight_decay = weight_decay
-
-    def __call__(self, model):
-        optimizer = torch_optim.RAdam(
-            model.parameters(),
-            lr=self.lr,
-            betas=self.betas,
-            eps=self.eps,
-            weight_decay=self.weight_decay,
-        )
-        return optimizer
-
-
-class Ranger:
-    def __init__(
-        self,
-        LR: float = 5e-4,
-        alpha: float = 0.1,
-        k: int = 6,
-        N_sma_threshhold: int = 3,
-        betas: typing.Tuple[float, float] = (0.9, 0.99999),
-        eps: float = 1e-8,
-        weight_decay: float = 0,
-    ):
-        self.lr = LR
-        self.betas = betas
-        self.eps = eps
-        self.weight_decay = weight_decay
-        self.alpha = alpha
-        self.k = k
-        self.N_sma_threshhold = N_sma_threshhold
-
-    def __call__(self, model):
-        optimizer = torch_optim.Ranger(
-            model.parameters(),
-            lr=self.lr,
-            alpha=self.alpha,
-            k=self.k,
-            N_sma_threshhold=self.N_sma_threshhold,
-            betas=self.betas,
-            eps=self.eps,
-            weight_decay=self.weight_decay,
-        )
-        return optimizer
-
-'''
-# class Adam_WU:
-#     def __init__(
-#         self,
-#         LR,
-#         weight_decay=0,
-#     ):
-#         self.lr = LR
-#         self.weight_decay = weight_decay
-
-#     def __call__(self, model):
-#         optimizer = optim.Adam(
-#             model.parameters(),
-#             lr=self.lr,
-#             weight_decay=self.weight_decay,
-#         )
-#         self.lr_scheduler = CosineWarmupScheduler(
-#             optimizer=optimizer, warmup=200, max_iters=1000
-#         )
-#         return (optimizer,)
-
 @register_module
 class NAdam:
     def __init__(
@@ -93,11 +12,14 @@ class NAdam:
         LR,
         weight_decay=0,
         scheduler=None,
+        betas=(0.9, 0.999),
         **kwargs,
     ):
         self.lr = LR
         self.weight_decay = weight_decay
         self.scheduler = scheduler
+        self.kwargs = kwargs
+        self.betas = tuple(betas)
 
     def __call__(self, model):
 
@@ -105,6 +27,8 @@ class NAdam:
             model.parameters(),
             lr=self.lr,
             weight_decay=self.weight_decay,
+            betas=self.betas,
+            **self.kwargs
         )
 
         if self.scheduler is not None:
@@ -120,11 +44,14 @@ class Adam:
         LR,
         weight_decay=0,
         scheduler=None,
+        betas=(0.9, 0.999),
         **kwargs,
     ):
         self.lr = LR
         self.weight_decay = weight_decay
         self.scheduler = scheduler
+        self.kwargs = kwargs
+        self.betas = tuple(betas)
 
     def __call__(self, model):
 
@@ -132,6 +59,8 @@ class Adam:
             model.parameters(),
             lr=self.lr,
             weight_decay=self.weight_decay,
+            betas=self.betas,
+            **self.kwargs
         )
 
         if self.scheduler is not None:
@@ -150,3 +79,31 @@ class Adam:
         #     return optims, scheds
         # else:
         #     return optims
+
+
+@register_module
+class LinearWarmupOptimizer:
+
+    def __init__(self, optimizer, optimizer_kwargs, num_warmup_steps, scheduler=None):
+
+        self.optimizer_class = getattr(optim, optimizer)
+        self.optimizer_kwargs = optimizer_kwargs
+        self.num_warmup_steps = num_warmup_steps
+        self.scheduler = scheduler
+
+    def __call__(self, model):
+
+        optimizer = self.optimizer_class(model.parameters(), **self.optimizer_kwargs)
+        warmup_scheduler = optim.lr_scheduler.LambdaLR(optimizer, lambda step: min(step / self.num_warmup_steps, 1))
+        if self.scheduler is not None:
+            scheduler = optim.lr_scheduler.SequentialLR(
+                optimizer,
+                schedulers=[warmup_scheduler, self.scheduler(optimizer)],
+                milestones=[self.num_warmup_steps],
+            )
+        else:
+            scheduler = warmup_scheduler
+        
+
+
+        return [optimizer], [{"scheduler": scheduler, "interval": "step"}]

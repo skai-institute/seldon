@@ -89,7 +89,7 @@ def main(cfg: DictConfig) -> None:
 
         cfg.trainer_params.strategy = "ddp_find_unused_parameters_true"
 
-    cfg["dataset"]["config"].update(config["dataset"]["config"])
+        #cfg["dataset"]["config"].update(config["dataset"]["config"])
 
     # === Load experiment wrapper ===
     experiment = get_experiment(
@@ -135,7 +135,7 @@ def main(cfg: DictConfig) -> None:
         #for param in experiment.model.encoder.embedder.parameters():
         #    param.requires_grad = True
         #for param in experiment.model.decoder.parameters():
-        #    param.requires_grad = True
+        #    param.requires_grad = False
 
         
 
