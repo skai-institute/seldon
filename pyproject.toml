@@ -30,7 +30,7 @@ dependencies = [
     "tqdm",
     "tensorboard",
     "torchode",
-    "torchdiffeq",
+    "sncosmo",
     "umap-learn",
     "safetensors",
     "torch-optimizer",
