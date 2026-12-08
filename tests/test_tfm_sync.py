@@ -98,8 +98,8 @@ def private(tmp_path: Path) -> Path:
         {"logs/last.ckpt": None, "pkg/core.py": "x = 2\n"},
         "1700000004 +0000",
     )
-    # Expose the tip as origin/main, the ref the tool reads by default.
-    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    # Expose the tip as upstream/main, the ref the tool reads by default.
+    git(repo, "update-ref", "refs/remotes/upstream/main", "HEAD")
     return repo
 
 
@@ -136,7 +136,7 @@ def run(
         public=public,
         base=base,
         branch=branch,
-        source_ref="origin/main",
+        source_ref="upstream/main",
         public_ref="upstream/main",
     )
 
@@ -207,7 +207,7 @@ def test_rewrite_is_deterministic(private: Path, public: Path) -> None:
 def test_state_file_records_tip_allowlist_and_map(private: Path, public: Path) -> None:
     result = run(private, public)
     state = json.loads(git(public, "show", f"{result.branch}:{sync.STATE_PATH}"))
-    assert state["source_tip"] == git(private, "rev-parse", "origin/main")
+    assert state["source_tip"] == git(private, "rev-parse", "upstream/main")
     assert state["allowlist"] == ["LICENSE", "pkg/core.py"]
     assert state["commit_map"][state["source_tip"]] == git(
         public, "rev-parse", f"{result.branch}^2"
@@ -220,7 +220,7 @@ def test_incremental_sync_writes_only_new_commits(private: Path, public: Path) -
     merge_sync_branch(public, first.branch)
     commit(private, "Add module", {"pkg/extra.py": "y = 1\n"}, "1700000010 +0000")
     commit(private, "Tweak module", {"pkg/extra.py": "y = 2\n"}, "1700000011 +0000")
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
 
     second = run(private, public, branch="sync-2", base="base-after-sync-1")
     assert second.status == "synced"
@@ -235,7 +235,7 @@ def test_deletion_after_first_sync_propagates(private: Path, public: Path) -> No
     old_published = git(public, "rev-list", f"upstream/main..{first.branch}^2")
     merge_sync_branch(public, first.branch)
     commit(private, "Drop LICENSE", {"LICENSE": None}, "1700000010 +0000")
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
 
     second = run(private, public, branch="sync-2", base="base-after-sync-1")
     subjects = git(public, "log", "--format=%s", f"upstream/main..{second.branch}^2")
@@ -249,7 +249,7 @@ def test_readme_only_commits_are_nothing_to_sync(private: Path, public: Path) ->
     first = run(private, public)
     merge_sync_branch(public, first.branch)
     commit(private, "Docs only", {"README.md": "# Changed\n"}, "1700000010 +0000")
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
 
     second = run(private, public, branch="sync-2", base="base-after-sync-1")
     assert second.status == "nothing-to-sync"
@@ -270,7 +270,7 @@ def test_force_pushed_source_stops(private: Path, public: Path) -> None:
     merge_sync_branch(public, first.branch)
     git(private, "reset", "-q", "--hard", "HEAD~1")
     commit(private, "Rewritten history", {"pkg/core.py": "x = 9\n"}, "1700000020 +0000")
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     with pytest.raises(sync.SyncStop, match="force-push"):
         run(private, public, branch="sync-2", base="base-after-sync-1")
 
@@ -293,7 +293,7 @@ def test_degenerate_merge_is_dropped_but_pr_merge_is_kept(
     commit(repo, "Feature work", {"pkg/feature.py": "f = 1\n"}, "1700000005 +0000")
     git(repo, "switch", "-q", "main")
     git(repo, "merge", "-q", "--no-ff", "-m", "Merge pull request #1", "feature")
-    git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(repo, "update-ref", "refs/remotes/upstream/main", "HEAD")
 
     result = run(repo, public)
     subjects = git(public, "log", "--format=%s", f"upstream/main..{result.branch}^2")
@@ -336,7 +336,7 @@ def test_leak_in_private_commit_blocks_and_creates_no_branch(
     private: Path, public: Path
 ) -> None:
     commit(private, "Oops", {"pkg/notes.md": f"see {FAKE_PRIVATE_CLONE}\n"})
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     with pytest.raises(sync.SyncStop, match="scan"):
         run(private, public)
     assert git(public, "branch", "--list", "sync-1") == ""
@@ -351,14 +351,14 @@ def test_leak_in_public_owned_file_on_base_blocks(private: Path, public: Path) -
 def test_leak_only_in_binary_blob_is_caught(private: Path, public: Path) -> None:
     payload = b"\x00\x01" + FAKE_PRIVATE_CLONE.encode() + b"\xff"
     commit(private, "Add data", {"pkg/data.bin": payload})
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     with pytest.raises(sync.SyncStop, match="scan"):
         run(private, public)
 
 
 def test_leak_only_in_commit_message_is_caught(private: Path, public: Path) -> None:
     commit(private, f"Mirror of {FAKE_PRIVATE_CLONE}", {"pkg/core.py": "x = 3\n"})
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     with pytest.raises(sync.SyncStop, match="scan"):
         run(private, public)
 
@@ -380,7 +380,7 @@ def test_squash_merge_stops_next_sync(private: Path, public: Path) -> None:
     git(public, "update-ref", "refs/remotes/upstream/main", "main")
     git(public, "switch", "-q", "-c", "base2")
     commit(private, "More", {"pkg/core.py": "x = 5\n"}, "1700000030 +0000")
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     with pytest.raises(sync.SyncStop, match="squash or rebase"):
         run(private, public, branch="sync-2", base="base2")
 
@@ -400,7 +400,7 @@ def test_edits_and_additions_on_public_main_are_reported(
     git(public, "update-ref", "refs/remotes/upstream/main", "main")
     git(public, "switch", "-q", "-c", "base2")
     commit(private, "More", {"pkg/core.py": "x = 6\n"}, "1700000041 +0000")
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
 
     second = run(private, public, branch="sync-2", base="base2")
     assert "pkg/core.py" in second.edited_paths
@@ -419,7 +419,7 @@ def test_stopped_run_leaves_public_checkout_unchanged(
 ) -> None:
     before = git(public, "for-each-ref", "--format=%(refname) %(objectname)")
     commit(private, "Oops", {"pkg/notes.md": f"{FAKE_FINGERPRINT}\n"})
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     with pytest.raises(sync.SyncStop):
         run(private, public)
     after = git(public, "for-each-ref", "--format=%(refname) %(objectname)")
@@ -472,7 +472,7 @@ def test_private_repo_url_match_ignores_case(public: Path) -> None:
 
 def test_leak_only_in_path_name_is_caught(private: Path, public: Path) -> None:
     commit(private, "Add config", {"pkg/." + "ssh/" + "config": "clean\n"})
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     with pytest.raises(sync.SyncStop, match="in path pkg/"):
         run(private, public)
 
@@ -488,7 +488,7 @@ def test_leak_only_in_author_header_is_caught(private: Path, public: Path) -> No
         "Clean message",
         f"--author=Leaky <{FAKE_PRIVATE_CLONE}>",
     )
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     with pytest.raises(sync.SyncStop, match="commit headers"):
         run(private, public)
 
@@ -503,7 +503,7 @@ def test_imported_file_deleted_on_public_main_is_reported(
     git(public, "update-ref", "refs/remotes/upstream/main", "main")
     git(public, "switch", "-q", "-c", "base2")
     commit(private, "More", {"pkg/extra.py": "y = 1\n"}, "1700000051 +0000")
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
 
     second = run(private, public, branch="sync-2", base="base2")
     assert "pkg/core.py" in second.edited_paths
@@ -537,7 +537,7 @@ def test_planning_docs_are_never_imported(private: Path, public: Path) -> None:
             "docs/guide.md": "kept\n",
         },
     )
-    git(private, "update-ref", "refs/remotes/origin/main", "HEAD")
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
     result = run(private, public)
     touched = paths_ever_touched(public, f"upstream/main..{result.branch}")
     assert not any(p.startswith(("docs/plans/", "docs/brainstorms/")) for p in touched)

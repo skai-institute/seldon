@@ -25,9 +25,11 @@ What the tool guarantees:
 ## Prerequisites
 
 - Python 3.12 and git (no other dependencies).
-- A TFM checkout with an up-to-date `origin/main` (`git fetch origin`). The tool
-  reads that ref only, never your worktree or `HEAD`, so unpushed work is never
-  published.
+- A TFM checkout with `upstream` pointing at the private TFM repository and an
+  up-to-date `upstream/main` (`git fetch upstream`). The tool reads that ref
+  only, never your worktree or `HEAD`, so unpushed work is never published. If
+  your TFM checkout names that remote differently, pass `--source-ref
+  <remote>/main`.
 - This public checkout with `upstream` pointing at `skai-institute/seldon`,
   freshly fetched (`git fetch upstream`), and a `bot` remote pointing at the
   machine-account fork.
@@ -54,7 +56,7 @@ From the public repository root:
      --base <BASE-BRANCH> --branch <SYNC-BRANCH>
    ```
 
-   `--source-ref` (default `origin/main`) and `--public-ref` (default
+   `--source-ref` (default `upstream/main`) and `--public-ref` (default
    `upstream/main`) can be overridden.
 
 3. Read the report:

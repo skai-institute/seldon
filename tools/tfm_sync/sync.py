@@ -68,7 +68,7 @@ SCAN_PATTERNS: tuple[tuple[str, re.Pattern[bytes]], ...] = (
     ("ssh directory path", re.compile(rb"\." + rb"ssh/")),
 )
 
-DEFAULT_SOURCE_REF = "origin/main"
+DEFAULT_SOURCE_REF = "upstream/main"
 DEFAULT_PUBLIC_REF = "upstream/main"
 
 _SCRATCH_PUBLIC = "refs/sync/public"
