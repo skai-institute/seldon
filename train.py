@@ -25,7 +25,7 @@ from TAE.datasets import dataset_factory
 import torch
 #torch.autograd.set_detect_anomaly(True)
 
-
+torch._inductor.config.trace.log_autotuning_results = True 
 torch.set_float32_matmul_precision('high')
 torch.set_num_threads(int(os.environ['OMP_NUM_THREADS']))
 torch.set_num_interop_threads(int(os.environ['OMP_NUM_THREADS']))
@@ -62,7 +62,7 @@ def main(cfg: DictConfig) -> None:
         monitor="val_loss",
         mode="min",
         save_weights_only=True,
-        filename="{epoch}-{val_loss:.2f}",
+        filename="best",
         verbose=True,
         save_last=False,
         every_n_epochs=1,
@@ -94,19 +94,11 @@ def main(cfg: DictConfig) -> None:
     with open_dict(cfg['trainer_params']):
         chkpt = cfg['trainer_params'].pop('resume_from_checkpoint', None)
     if chkpt is not None:
-        experiment.load_from_checkpoint(checkpoint_path=chkpt,
-                    model=model,
-                    data=data,
-                    params=cfg["exp_params"]["config"]["params"])
-        # For Fine-Tuning, Freeze the Encoder
-        for param in experiment.model.parameters():
-            param.requires_grad = False
-        for param in experiment.model.encoder.rnn.ode_net.parameters():
-            param.requires_grad = True
-        for param in experiment.model.encoder.embedder.parameters():
-            param.requires_grad = True
-        for param in experiment.model.decoder.parameters():
-            param.requires_grad = True
+        experiment.load_state_dict(torch.load(chkpt)['state_dict'], strict=False)
+        #experiment.load_from_checkpoint(checkpoint_path=chkpt,
+        #            model=model,
+        #            data=data,
+        #            params=cfg["exp_params"]["config"]["params"])
 
     # === Log and run ===
     tb_logger.log_hyperparams(params=cfg)

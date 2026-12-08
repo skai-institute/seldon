@@ -6,6 +6,8 @@ import random
 import torch.nn.functional as F
 from torch import nn
 from TAE.util import register_module
+import sys
+from TAE.energy.priors import NormalPrior
 
 class Sampler:
 
@@ -249,10 +251,139 @@ class BlockedGibbsSampler:
 
 
 @register_module
+class MarginalizedCategoricalLangevinSampler:
+    '''Sample from joint distribution over a discrete plus continuous variable
+    assumes model has a class_embedding layer with that name
+    '''
+    MARGINALIZED = True
+
+    def __init__(self, model, latent_dim, num_classes, sample_size, max_len=8192, MALA=False, prior=None):
+        """
+        Inputs:
+            model - Neural network to use for modeling E_theta
+            latent_dim - Shape of the latent dim
+            num_classes - Number of unique class labels
+            sample_size - Batch size of the samples
+            max_len - Maximum number of data points to keep in the buffer
+        """
+        super().__init__()
+        self.model = model
+        self.sample_size = sample_size
+        self.latent_dim = latent_dim
+        self.max_len = max_len
+        self.num_classes = num_classes
+        self.softmax = nn.Softmax(-1)
+        self.log_softmax = nn.LogSoftmax(-1)
+        self.MALA = MALA
+        self.example_latents = [torch.randn((1, latent_dim)) for _ in range(self.sample_size)]
+        self.example_classes = [torch.randint(0, self.num_classes, (1,), dtype=torch.long) for _ in range(self.sample_size)]
+        self.prior = prior
+
+    def sample_new_exmps(self, steps=60, step_size=10, device=None, temperature=1.0, *energy_args, **energy_kwargs):
+        """
+        Function for getting a new batch of "fake" images.
+        Inputs:
+            steps - Number of iterations in the MCMC algorithm
+            step_size - Learning rate nu in the algorithm above
+        """
+        # Choose 95% of the batch from the buffer, 5% generate from scratch
+        n_new = max(np.random.binomial(self.sample_size, 0.05), 1)
+        rand_latents = torch.randn((n_new, self.latent_dim))
+        old_latents = torch.cat(random.choices(self.example_latents, k=self.sample_size-n_new), dim=0)
+        inp_latents = torch.cat([rand_latents, old_latents], dim=0).detach().to(device)
+
+        # Perform MCMC sampling
+        inp_latents= self.generate_samples(inp_latents, steps=steps, step_size=step_size, temperature=temperature, return_index=True, *energy_args, **energy_kwargs)
+
+        # Add new images to the buffer and remove old ones if needed
+        self.example_latents = list(inp_latents.to(torch.device("cpu")).chunk(self.sample_size, dim=0)) + self.example_latents
+        self.example_latents = self.example_latents[:self.max_len]
+
+        return inp_latents
+
+ 
+    def generate_samples(self, inp_latent, steps=60, step_size=10, return_per_step=False, device=None, temperature=1.0, return_index=False, sample_classes=True, sample_latent=True,  *energy_args, **energy_kwargs):
+        """
+        Function for sampling images for a given model.
+        Inputs:
+            model - Neural network to use for modeling E_theta
+            inp_latent - latent variables to start from for sampling. If you want to generate new images, enter noise between -1 and 1.
+            steps - Number of iterations in the MCMC algorithm.
+            step_size - Learning rate nu in the algorithm above
+            return_per_step - If True, we return the sample at every iteration of the MCMC
+        """
+        # Before MCMC: set model parameters to "required_grad=False"
+        # because we are only interested in the gradients of the input.
+        is_training = self.model.training
+        self.model.eval()
+        previously_had_grad = {}
+        for name, p in self.model.named_parameters():
+            previously_had_grad[name] = p.requires_grad
+            p.requires_grad = False
+        inp_latent.requires_grad = True
+        #inp_classes.requires_grad = True
+
+        # Enable gradient calculation if not already the case
+        had_gradients_enabled = torch.is_grad_enabled()
+        torch.set_grad_enabled(True)
+
+        # We use a buffer tensor in which we generate noise each loop iteration.
+        # More efficient than creating a new tensor every iteration.
+        noise = torch.randn(inp_latent.shape, device=inp_latent.device)
+
+        # List for storing generations at each step (for later analysis)
+        latents_per_step = []
+
+        # Initialize Marginalized Class Matrix
+
+        batch_size, latent_dim = inp_latent.shape
+        class_idx = torch.arange(self.num_classes, device=inp_latent.device).reshape(1, -1) # 1 x Trial
+        class_trials = self.model.class_embedding(class_idx).expand(batch_size, -1, -1).to(inp_latent.device) # B x Trial x Emb
+
+        # Loop over K (steps)
+        for _ in range(steps): # NOTE: Step size is 2*tau
+
+            # Part 1: calculate gradients for the current input.
+            if self.prior is None:
+                out_latent = -self.model(torch.cat([inp_latent.reshape(batch_size, 1, latent_dim).expand(-1, self.num_classes, -1), class_trials], dim=-1), *energy_args, **energy_kwargs)/temperature
+            else:
+                out_latent = -self.prior(inp_latent.reshape(batch_size, 1, latent_dim).expand(-1, self.num_classes, -1))-self.model(torch.cat([inp_latent.reshape(batch_size, 1, latent_dim).expand(-1, self.num_classes, -1), class_trials], dim=-1), *energy_args, **energy_kwargs)/temperature
+
+            out_latent.sum().backward()
+            #inp_latent.grad.data.clamp_(-0.03, 0.03) # For stabilizing and preventing too high gradients
+            noise.normal_(0, 1.0)
+
+            # Apply gradients to our current samples and add noise to the input.
+            inp_latent.data.add_(-0.5 * step_size * inp_latent.grad.data + noise.data * math.sqrt(step_size))
+
+            inp_latent.grad.detach_()
+            inp_latent.grad.zero_()
+            #inp_latent.data.clamp_(min=-5.0, max=5.0)
+
+            if return_per_step:
+                latents_per_step.append(inp_latent.clone().detach())
+
+
+        # Reactivate gradients for parameters for training
+        for name, p in self.model.named_parameters():
+            p.requires_grad = previously_had_grad[name]
+        self.model.train(is_training)
+
+        # Reset gradient calculation to setting before this function
+        torch.set_grad_enabled(had_gradients_enabled)
+
+        if return_per_step:
+            return torch.stack(latents_per_step, dim=0)
+        else:
+            return inp_latent
+
+@register_module
 class BlockedGibbsEmbeddingSampler:
     '''Sample from joint distribution over a discrete plus continuous variable
     assumes model has a class_embedding layer with that name
     '''
+
+    MARGINALIZED = False
 
     def __init__(self, model, latent_dim, num_classes, sample_size, max_len=8192, MALA=False):
         """
@@ -283,7 +414,7 @@ class BlockedGibbsEmbeddingSampler:
             step_size - Learning rate nu in the algorithm above
         """
         # Choose 95% of the batch from the buffer, 5% generate from scratch
-        n_new = min(np.random.binomial(self.sample_size, 0.05), 1)
+        n_new = max(np.random.binomial(self.sample_size, 0.05), 1)
         rand_classes = torch.randint(0, self.num_classes, (n_new,), dtype=torch.long)
         rand_latents = torch.randn((n_new, self.latent_dim))
         old_latents = torch.cat(random.choices(self.example_latents, k=self.sample_size-n_new), dim=0)
@@ -377,6 +508,7 @@ class BlockedGibbsEmbeddingSampler:
                 class_trials = self.model.class_embedding(class_idx).expand(batch_size, -1, -1).to(inp_latent.device) # B x Trial x Emb
                 continuum_trials = inp_latent.reshape(batch_size, 1, latent_dim).expand(-1, self.num_classes, -1) # B x Trial x Latent
                 energy_inputs = torch.cat([continuum_trials, class_trials], dim=-1)
+                #print(energy_inputs, file=sys.stderr)
                 energy_c_given_z = self.model(energy_inputs,  *energy_args, **energy_kwargs).sum(dim=-1) / temperature# batch_size x Trials, sum gets rid of last dim
                 inp_classes = torch.multinomial(self.softmax(energy_c_given_z), 1).squeeze(1)
                 #class_sample_index
@@ -463,12 +595,6 @@ class BlockedGibbsEmbeddingSampler:
                 inp_latent.requires_grad = True
                 inp_classes = torch.where(acceptance, inp_classes, c0)
 
-                    
-
-
-                
-            
-
         # Reactivate gradients for parameters for training
         for name, p in self.model.named_parameters():
             p.requires_grad = previously_had_grad[name]
@@ -481,3 +607,155 @@ class BlockedGibbsEmbeddingSampler:
             return torch.stack(latents_per_step, dim=0), torch.stack(classes_per_step, dim=0)
         else:
             return inp_latent, current_class
+
+
+class ContinuousSampling:
+
+    SAMPLING_TYPE = 'continuous'
+
+    def __init__(self, vector_length):
+
+        self.vector_length = vector_length
+
+    def initialize(self, sample_size, num_new_samples=1):
+
+        return [torch.randn((num_new_samples, self.vector_length)) for _ in range(sample_size)]
+
+class EmbeddingSampling:
+
+    SAMPLING_TYPE = 'embedding'
+
+    def __init__(self, num_embeddings):
+
+        self.num_embeddings = num_embeddings
+
+    def initialize(self, sample_size, num_new_samples=1):
+
+        return [torch.randint(0, self.num_embeddings, (num_new_samples,), dtype=torch.long) for _ in range(sample_size)]
+
+@register_module
+class CustomSampler:
+    '''Sample from joint distribution over a discrete plus continuous variable
+    assumes model has a class_embedding layer with that name
+    '''
+    MARGINALIZED = False
+
+    def __init__(self, model, *samplers, sample_size=512, max_len=8192):
+        """
+        Inputs:
+            model - Neural network to use for modeling E_theta
+            latent_dim - Shape of the latent dim
+            num_classes - Number of unique class labels
+            sample_size - Batch size of the samples
+            max_len - Maximum number of data points to keep in the buffer
+        """
+        super().__init__()
+        self.model = model
+        self.samplers = samplers
+        self.sample_size = sample_size
+        self.max_len = max_len
+        self.softmax = nn.Softmax(-1)
+        self.log_softmax = nn.LogSoftmax(-1)
+        self.example_samples = [sampler.initialize(sample_size) for sampler in self.samplers]
+
+    def sample_new_exmps(self, steps=60, step_size=10, device=None, temperature=1.0, **energy_kwargs):
+        """
+        Function for getting a new batch of "fake" images.
+        Inputs:
+            steps - Number of iterations in the MCMC algorithm
+            step_size - Learning rate nu in the algorithm above
+        """
+        # Choose 95% of the batch from the buffer, 5% generate from scratch
+        n_new = min(np.random.binomial(self.sample_size, 0.05), 1)
+        rand_samples = [sampler.initialize(1, n_new)[0] for sampler in self.samplers]
+        #rand_classes = torch.randint(0, self.num_classes, (n_new,), dtype=torch.long)
+        #rand_latents = torch.randn((n_new, self.latent_dim))
+        old_samples = [torch.cat(random.choices(example_samples, k=self.sample_size-n_new), dim=0) for example_samples in self.example_samples]
+        #old_latents = torch.cat(random.choices(self.example_latents, k=self.sample_size-n_new), dim=0)
+        #old_classes = torch.cat(random.choices(self.example_classes, k=self.sample_size-n_new), dim=0)
+        input_samples = [torch.cat([rand_sample, old_sample], dim=0).detach().to(device) for rand_sample, old_sample in zip(rand_samples, old_samples)]
+        #inp_latents = torch.cat([rand_latents, old_latents], dim=0).detach().to(device)
+        #inp_classes = torch.cat([rand_classes, old_classes], dim=0).detach().to(device)
+
+        # Perform MCMC sampling
+        # This will be len(input_samples)
+        input_samples = self.generate_samples(*input_samples, steps=steps, step_size=step_size, temperature=temperature, **energy_kwargs)
+
+        return input_samples
+
+ 
+    def generate_samples(self, *input_samples, steps=60, step_size=10, return_per_step=False, device=None, temperature=1.0, **energy_kwargs):
+        """
+        Function for sampling images for a given model.
+        Inputs:
+            model - Neural network to use for modeling E_theta
+            inp_latent - latent variables to start from for sampling. If you want to generate new images, enter noise between -1 and 1.
+            steps - Number of iterations in the MCMC algorithm.
+            step_size - Learning rate nu in the algorithm above
+            return_per_step - If True, we return the sample at every iteration of the MCMC
+        """
+        # Before MCMC: set model parameters to "required_grad=False"
+        # because we are only interested in the gradients of the input.
+        is_training = self.model.training
+        self.model.eval()
+        previously_had_grad = {}
+        for name, p in self.model.named_parameters():
+            previously_had_grad[name] = p.requires_grad
+            p.requires_grad = False
+        for input_sample, sampler in zip(input_samples, self.samplers):
+            if sampler.SAMPLING_TYPE == 'continuous':
+                input_sample.requires_grad = True
+        #inp_classes.requires_grad = True
+
+        # Enable gradient calculation if not already the case
+        had_gradients_enabled = torch.is_grad_enabled()
+        torch.set_grad_enabled(True)
+
+        # We use a buffer tensor in which we generate noise each loop iteration.
+        # More efficient than creating a new tensor every iteration.
+
+        # List for storing generations at each step (for later analysis)
+        outputs_per_step = [[] for _ in range(len(input_samples))]
+
+        # Loop over K (steps)
+        for _ in range(steps): # NOTE: Step size is 2*tau
+
+            for sampler, input_sample in zip(self.samplers, input_samples):
+                if sampler.SAMPLING_TYPE == 'continuous':
+                    noise = torch.randn(input_sample.shape, device=input_sample.device)
+                    input_sample.data.add_(noise.data*math.sqrt(step_size))
+
+                    out_latent = -self.model(*input_samples, **energy_kwargs) / temperature
+                    out_latent.sum().backward()
+                    input_sample.data.add_(-0.5*step_size*input_sample.grad.data)
+                    input_sample.grad.detach_()
+                    input_sample.grad.zero_()
+
+                elif sampler.SAMPLING_TYPE == 'embedding':
+
+                    batch_size, *_ = input_sample.shape
+                    trials = []
+                    for class_idx in range(self.num_embeddings):
+                        input_sample.data[:] = class_idx
+                        energy = self.model(*input_samples, **energy_kwargs).sum(-1)
+                        trials.append(energy)
+                    probs = F.softmax(torch.stack(trials, dim=-1), dim=-1)
+                    input_sample.data = torch.multinomial(probs, 1).squeeze(1)
+
+                if return_per_step:
+                    for output, input_sample in zip(outputs_per_step, input_samples):
+                        output.append(input_sample.clone().detach())
+
+
+        # Reactivate gradients for parameters for training
+        for name, p in self.model.named_parameters():
+            p.requires_grad = previously_had_grad[name]
+        self.model.train(is_training)
+
+        # Reset gradient calculation to setting before this function
+        torch.set_grad_enabled(had_gradients_enabled)
+
+        if return_per_step:
+            return [torch.stack(sample, dim=0) for sample in outputs_per_step]
+        else:
+            return input_samples

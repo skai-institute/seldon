@@ -106,7 +106,7 @@ def plot_full_multiband_dense_plot(experiment, batch, idx, device, ax=None, dens
     plt.xlabel("Scaled Time")
     plt.ylabel("Scaled Flux")
     plt.xlim(-abs(time).max() * 1.2, abs(time).max() * 1.2)
-    plt.ylim(-0.5, flux.max()*1.5)
+    plt.ylim(plt.gca().get_ylim()[0], flux.max()*1.5)
 
     return fig
 

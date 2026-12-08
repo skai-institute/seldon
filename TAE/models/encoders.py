@@ -7,9 +7,199 @@ from torch import nn
 from TAE.util import register_module, map_transmission_filters
 from TAE.datasets.utils import BAND_IDX_MAP
 from TAE.models.embeddings import LinearTimeEmbedding, FPEmbedding, PlotterEmbedding, PositionalEncoding
-from TAE.models.ModelNN import ResNet, Partial
+from TAE.models.ModelNN import ResNet, Partial, ResidualConnection
 from TAE.models.neuralode import RNNODEEncoder, ODEDecoder
 from TAE.models.deepset import SimpleDeepSet
+from copy import deepcopy
+
+from torch.nn.attention.bias import causal_upper_left
+
+
+class PositionalEncoding1D(nn.Module):
+
+    def __init__(self, d_model, temperature=10000.0, dropout=0.0):
+
+        super().__init__()
+        self.d_model = d_model
+        self.half_dim = d_model // 2
+        self.temperature = temperature
+        self.log_T = math.log(temperature)
+        self.dropout = nn.Dropout(dropout)
+
+    def forward(self, y, x=None): 
+        # Assumes y is 3d (B x S x E)
+        # or x is (B x S x 1)
+
+        with torch.no_grad():
+            if x is None:
+                x = torch.arange(y.shape[-1], device=y.device, dtype=y.dtype)[None, :, None]
+            frequency_grid = torch.exp(-self.log_T / self.d_model * torch.arange(0, self.d_model, 2, dtype=x.dtype, device=x.device))
+        points = frequency_grid[None, None, :] * x # (B or 1 x S x E/2)
+        pe = torch.cat([points.sin(), points.cos()], dim=-1)
+
+        return self.dropout(y + pe)
+
+class RopeAttention(nn.Module):
+
+    def __init__(self, d_model, num_heads, dropout=0.0, temperature=5000):
+
+        super().__init__()
+        self.d_model = d_model
+        self.half_dim = d_model // 2
+        self.num_heads = num_heads
+        self.head_dim = self.d_model // self.num_heads
+        self.dropout = dropout
+        self.temperature = temperature
+        self.log_T = np.log(temperature)
+
+        thetas = torch.exp(-self.log_T / self.d_model * torch.arange(0, self.d_model, 2))
+        self.register_buffer("thetas", thetas)
+
+        self.qkv_ = nn.Linear(d_model, 3*d_model)
+
+    def get_terms(self, t):
+
+        with torch.no_grad():
+            cos_terms = torch.zeros((*t.shape, self.d_model), device=t.device) # B x S x d_model
+            cos_terms[:, :, ::2] = torch.cos(t.unsqueeze(-1)*self.thetas.reshape(1, 1, -1))
+            cos_terms[:, :, 1::2] = torch.cos(t.unsqueeze(-1)*self.thetas.reshape(1, 1, -1))
+
+            sin_terms = torch.zeros((*t.shape, self.d_model), device=t.device)
+            sin_terms[:, :, ::2] = -torch.sin(t.unsqueeze(-1)*self.thetas.reshape(1, 1, -1))
+            sin_terms[:, :, 1::2] = torch.sin(t.unsqueeze(-1)*self.thetas.reshape(1, 1, -1))
+
+        return cos_terms, sin_terms
+
+    #@torch.compiler.disable
+    def apply_terms(self, x, cos_terms, sin_terms):
+
+        *lead, e = x.shape
+        x1, x2 = x.reshape(*lead, self.half_dim, 2).unbind(-1)
+        x_flipped = torch.stack([x2, x1], dim=-1)
+        return x_flipped.reshape(*lead, e) * sin_terms.reshape(*lead, e) + x*cos_terms.reshape(*lead, e)
+
+
+    def get_R_theta(self, t):
+        # For the efficient implimentation:
+        # a = torch.arange(8)
+        # (torch.flip(a.reshape(4,2), dims=(-1,))*torch.tensor([[-1.0, 1.0]]).reshape(-1)
+        # Or use the sin vector for the sign
+        # Gives the sin component
+
+
+        with torch.no_grad():
+            cos_terms = torch.zeros((*t.shape, self.d_model), device=t.device) # B x S x d_model
+            cos_terms[:, :, ::2] = torch.cos(t.unsqueeze(-1)*self.thetas.reshape(1, 1, -1))
+            cos_terms[:, :, 1::2] = torch.cos(t.unsqueeze(-1)*self.thetas.reshape(1, 1, -1))
+
+            minus_sin_terms = torch.zeros((*t.shape, self.d_model), device=t.device)
+            sin_terms = torch.zeros((*t.shape, self.d_model), device=t.device)
+
+            minus_sin_terms[:, :, ::2] = -torch.sin(t.unsqueeze(-1)*self.thetas.reshape(1, 1, -1))
+            sin_terms[:, :, 1::2] = torch.sin(t.unsqueeze(-1)*self.thetas.reshape(1, 1, -1))
+
+            R = torch.diag_embed(cos_terms) + torch.diag_embed(sin_terms[:, :, 1:], offset=-1) + torch.diag_embed(minus_sin_terms[:, :, :-1], offset=1)
+            # B x S x E x E
+        
+        return R
+
+    def qkv(self, x, t):
+
+        b, s, e = x.shape
+        #R = self.get_R_theta(t).reshape(b*s, e, e) # (B x S) x E x E
+        q, k, v = self.qkv_(x.reshape(b*s, e)).chunk(3, dim=-1) # 3 (B x S) x E
+
+        cos_terms, sin_terms = self.get_terms(t)
+        q_r = self.apply_terms(q, cos_terms, sin_terms)
+        k_r = self.apply_terms(k, cos_terms, sin_terms)
+
+        #q_r, k_r = torch.bmm(R, torch.stack([q, k], dim=-1)).unbind(-1) # 2 (B x S) x E
+        return torch.stack([q_r, k_r, v], dim=-1).reshape(b, s, 3*e)
+
+    def forward(self, x, t, mask=None, *args, **kwargs):
+        # x: B x S x E
+        # t: B x S
+        # mask: B x S
+
+        b, s, e = x.shape
+
+        q, k, v = (
+            self.qkv(x, t)
+            .reshape(
+                b,
+                s,
+                3,
+                self.num_heads,
+                self.head_dim,
+            )
+            .permute(2, 0, 3, 1, 4) # B x H x S x dH
+        ).unbind(0)
+
+        with torch.no_grad():
+            #attn_mask = torch.zeros((b, s, s), dtype=x.dtype, device=x.device)
+            #attn_mask.masked_fill_((mask[:, None, :] & mask[:, :, None]).logical_not(), float("-inf"))
+            #attn_mask = attn_mask.reshape(b, 1, s, s) # B x H x S x S
+            attn_mask = torch.zeros((b, 1, 1, s), dtype=x.dtype, device=x.device)
+            attn_mask.masked_fill_(mask[:, None, None, :].logical_not(), float("-inf"))
+            attn_mask = attn_mask.expand(b, 1, s, s)
+
+        return F.scaled_dot_product_attention(q, k, v, attn_mask=attn_mask, dropout_p=self.dropout if self.training else 0.0).transpose(1, 2).reshape(b, s, e)
+
+
+class RopeTransformerBlock(nn.Module):
+
+
+    def __init__(self, d_model, dim_feedforward, num_heads=1, dropout=0.0, **kwargs):
+        super().__init__()
+        self.d_model = d_model
+        self.dim_feedforward = dim_feedforward
+        self.num_heads = num_heads
+        self.norm1 = nn.LayerNorm(d_model)
+        self.ff = nn.Sequential(
+            nn.LayerNorm(d_model),
+            nn.Linear(d_model, dim_feedforward),
+            nn.GELU(),
+            nn.Dropout(dropout),
+            nn.Linear(dim_feedforward, d_model),
+            nn.Dropout(dropout)
+        )
+
+        self.attention = RopeAttention(d_model=d_model, num_heads=num_heads, dropout=dropout, **kwargs)
+        
+
+    def forward(self, x, t, mask, args=None):
+
+        x1 = self.attention(self.norm1(x), t, mask) + x
+        x2 = self.ff(x1) + x1
+        return x2
+
+@register_module
+class RopeSetTransformer(nn.Module):
+
+
+    def __init__(self, d_model, dim_feedforward, num_layers, num_heads=1, dropout=0.0, **kwargs):
+        super().__init__()
+        self.num_layers = num_layers
+        self.ode_solver = None
+        self.hidden_size = d_model
+        self.transformer_layers = nn.ModuleList(
+            [
+                RopeTransformerBlock(d_model, dim_feedforward, num_heads, dropout, **kwargs)
+            for _ in range(num_layers)]
+        )
+        #self.compile(mode='max-autotune')
+
+    def rnn(*args, **kwargs):
+
+        return self(*args, **kwargs)
+
+    def forward(self, x, t, mask, args=None):
+
+        x = x * mask[:, :, None]
+        t = t * mask
+        for layer in self.transformer_layers:
+            x = layer(x, t, mask)
+        return x, torch.sum(x * mask[:, :, None], dim=-2)/torch.sum(mask[:, :, None], dim=-2).clamp_min(1.0)
 
 
 class BaseEncoder(nn.Module):
@@ -136,6 +326,112 @@ class AttentiveLightCurveEmbedding(nn.Module):
         return embedding
 
 
+class Permute(nn.Module):
+
+    def __init__(self, *dims):
+
+        super().__init__()
+        self.dims = dims
+
+    def forward(self, x):
+
+        return torch.permute(x, self.dims)
+
+@register_module
+class FiLMConvEmbedding(nn.Module):
+    r'''
+    Module creates embedding over
+    RF = T_b \lambda * f
+    RS = T_b \lambda * S/N
+    L = \lambda
+    P = PosEncoding(\lambda)
+
+    IMAGE = conv(cat(RF, RS, L, P), 1)
+    BLOCK = conv(activation(conv(norm(conv(x))))) + x
+    FILM = IMAGE * gamma + beta
+    gamma, beta = MLP(metadata)
+
+    out = Pool(BLOCKS(FILM(BLOCKS(IMAGE), metadata)))
+    '''
+
+    def __init__(
+        self, 
+        flux_embedding,
+        aggregator_module,
+        flux_error_embedding=None,
+        meta_data_embedding=None,
+        time_embedding=None,
+        band_embedding=None,
+        mode='cat',
+        output_dim=128,
+        ):
+
+        super().__init__()
+
+        self.output_dim = output_dim
+        self.flux_embedding = flux_embedding
+        self.flux_error_embedding = flux_error_embedding
+        self.meta_data_embedding = meta_data_embedding
+        self.time_embedding = time_embedding
+        self.band_embedding = band_embedding
+        self.aggregator_module = aggregator_module
+
+        self.embed_time = self.time_embedding is not None # Legacy Support
+        self.embed_meta_data = self.meta_data_embedding is not None # Legacy Support
+
+        self.stem = nn.Conv1d(3, output_dim, 1)
+        block = ResidualConnection(
+            nn.Sequential(
+                nn.Conv1d(output_dim, output_dim, 7, groups=output_dim, padding='same'),
+                Permute(0, -1, -2),
+                nn.LayerNorm(output_dim),
+                Permute(0, -1, -2),
+                nn.Conv1d(output_dim, 3*output_dim, 1),
+                nn.GELU(),
+                nn.Conv1d(output_dim*3, output_dim, 1)
+            )
+        )
+
+        self.f1 = nn.Sequential(*[deepcopy(block) for _ in range(2)])
+        self.f2 = nn.Sequential(*[deepcopy(block) for _ in range(2)])
+        self.FiLM = nn.Sequential(
+            nn.Linear(output_dim, 2*output_dim),
+            nn.GELU(),
+            nn.Linear(output_dim*2, 2*output_dim),
+            nn.GELU(),
+            nn.Linear(2*output_dim, 2*output_dim)
+        )
+        
+    def compute_R(self, band_idx):
+        # band_idx: B, T, 1
+        T = self.band_embedding.emb(band_idx.squeeze(-1)) # B, T, E
+
+        # lambda_grid is 1 x 1 x E
+        R = self.band_embedding.lambda_grid * T
+        return torch.log(1 + R / R.sum(-1, keepdim=True)) # Normalize it because amp does not matter
+
+
+    def forward(self, flux, flux_error=None, band_idx=None, detection_flag=None, time=None):
+        # Everything is B x T x 1
+        b, s, _ = flux.shape
+        R = self.compute_R(band_idx)
+        RF = flux + R
+        RS = (RF - flux_error)
+        L = self.band_embedding.lambda_grid.expand(b, s, -1)
+        img = torch.stack([RF, RS, L], dim=-2) # B, S, 3, E
+        *lead, E, S_L = img.shape 
+        image = img.reshape(-1, E, S_L)
+        first_pass = self.f1(self.stem(image)) # B*S, output_dim, E
+        md_emb = self.meta_data_embedding(detection_flag.reshape(b*s)) # B*S, 2*output_dim
+        #import sys
+        #print(self.FiLM(md_emb).shape, file=sys.stderr)
+        gamma, beta = self.FiLM(md_emb)[:, :, None].chunk(2, dim=-2) # 2 B*S x output_dim x 1
+        second_pass = self.f2(first_pass * (1 + gamma) + beta)
+        pool = torch.mean(second_pass, dim=-1).reshape(b, s, -1) # B x S x output_dim
+        return self.aggregator_module(pool)
+
+
+
 @register_module
 class ModularLightCurveEmbedding(nn.Module):
     '''and embedding class that you can provide individual modules to.
@@ -190,6 +486,61 @@ class ModularLightCurveEmbedding(nn.Module):
             base_emb = f_emb + f_err_emb + md_emb + t_emb + b_emb
 
         return self.aggregator_module(base_emb)
+
+
+register_module(nn.Identity)
+@register_module
+class ModularSELDONLightCurveEmbedding(nn.Module):
+    '''and embedding class that you can provide individual modules to.
+    This class is more flexible but relies upon the user to correctly configure it
+    # Note: use nn.Identity to pass through
+    
+    '''
+    def __init__(
+        self, 
+        flux_embedding, 
+        aggregator_module=None,
+        flux_error_embedding=None,
+        meta_data_embedding=None,
+        time_embedding=None,
+        band_embedding=None,
+        mode='cat',
+        output_dim=128,
+        ):
+
+        super().__init__()
+
+        assert mode in (
+            'cat', 'add'
+        )
+        self.output_dim = output_dim
+
+        self.flux_embedding = flux_embedding
+        self.flux_error_embedding = flux_error_embedding
+        self.meta_data_embedding = meta_data_embedding
+        self.time_embedding = time_embedding
+        self.band_embedding = band_embedding
+        self.aggregator_module = aggregator_module
+
+        self.embed_time = self.time_embedding is not None # Legacy Support
+        self.embed_meta_data = self.meta_data_embedding is not None # Legacy Support
+
+
+    @torch.jit.export
+    def forward(self, flux, flux_error=None, band_idx=None, detection_flag=None, time=None):
+        # all inputs assumed to be of shape (B, S, *)
+
+        f_emb = self.flux_embedding(flux)
+        f_err_emb = self.flux_error_embedding(flux_error) if self.flux_error_embedding is not None else 0
+        md_emb = self.meta_data_embedding(detection_flag) if self.meta_data_embedding is not None else 0
+        t_emb = self.time_embedding(time) if self.time_embedding is not None else 0
+        b_emb = self.band_embedding(band_idx) if self.band_embedding is not None else 0
+
+        base_emb = torch.cat([emb for emb in [f_emb, f_err_emb, md_emb, t_emb, b_emb] if isinstance(emb, torch.Tensor)], dim=-1)
+
+        if self.aggregator_module is not None:
+            return self.aggregator_module(base_emb)
+        return base_emb
 
 NUM_BANDS = 6  # keep the same constants you use elsewhere
 BAND_EMB_DIM = 2
@@ -299,6 +650,49 @@ class LightCurveEmbedding(nn.Module):
         x = self.to_hidden_dim(x)
 
         return x
+
+
+@register_module
+class SELDONEncoder(nn.Module):
+    """
+    GRU-based encoder for single-band supernova light curves.
+    Encodes [time, normalized flux] sequences into latent vector z.
+
+    V2 has a simplified, but more explicit, interface
+
+    Encoder classes **MUST** have a hidden_dim attribute for proper autoencoder gluing
+    """
+
+    def __init__(self, 
+                 rnn,
+                 ):
+        """
+        Args:
+            input_dim: number of input features (e.g., time + normalized flux + dummy 1)
+            hidden_dim: hidden size of GRU
+            latent_dim: dimension of latent z vector
+        """
+        # NEEDS TO BE BAND AWARE!
+        super().__init__()
+        self.rnn = rnn
+
+        #self.compile(mode='max-autotune-no-cudagraphs')
+
+
+    #@torch.jit.export
+    def forward(self, x, t, mask, return_sequence=False, args=None):
+        """
+        Args:
+            x: (B, T, input_dim) input sequence
+
+        Returns:
+            h_t: (B, input_dim) final hidden state
+            h_s: (B, T, input_dim) hidden state sequence
+        """
+        
+        h_s, h_n = self.rnn(x, t, mask, args=args)
+
+        return h_n, h_s if return_sequence else None
     
 @register_module
 class RecurrentODEEncoderV2(nn.Module):
@@ -354,11 +748,11 @@ class RecurrentODEEncoderV2(nn.Module):
         
 
         self.softplus = nn.Softplus()
-        self.compile(mode='max-autotune-no-cudagraphs')
+        self.compile(mode='max-autotune-no-cudagraphs')#, dynamic=True)#-no-cudagraphs')
 
 
-    @torch.jit.export
-    def forward(self, x, band_idx, mask, return_sequence=False):
+    #@torch.jit.export
+    def forward(self, x, band_idx, mask, return_sequence=False, args=None):
         """
         Args:
             x: (B, T, input_dim) input sequence
@@ -382,7 +776,7 @@ class RecurrentODEEncoderV2(nn.Module):
         detection_flag = x[..., 3].to(torch.int32) if self.embedder.embed_meta_data else None
         x = self.embedder(flux, flux_error, band_idx, detection_flag=detection_flag, time=time) # (B, S, hidden_dim)
         
-        h_s, h_n = self.rnn(x, t, mask)  # h_n: (B, hidden_dim), might think of something to do with the hidden sequence since each value is technically a valid observation just shifted in time
+        h_s, h_n = self.rnn(x, t, mask, args=args)  # h_n: (B, hidden_dim), might think of something to do with the hidden sequence since each value is technically a valid observation just shifted in time
         # Could time-shift the t_grids based on the positions in time, then have a (B, S, N_output, hidden_dim) where S_1 is the position of each sequence element and N_output is the forward evolution
         # Should take care since deepsets aggregates over dim=1
         # Time shifting won't have an effect on the forward evolution time grid (Unless all samples evolved to the same point on a common grid)

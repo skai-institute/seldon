@@ -1,4 +1,5 @@
 import numpy as np
+import sys
 import torch
 from torch import nn
 from TAE.util import register_module, map_transmission_filters
@@ -7,10 +8,12 @@ from TAE.models.ModelNN import ResNet, ResidualBlock, ResidualNetwork, Partial
 from torch.nn import functional as F
 from TAE.models.ModelNN import ExponentialDistriubtionQuantileMapping, NormalDistriubtionQuantileMapping, SlidingBasisSuppression
 import typing
-from TAE.models.basis import DoubleSigmoid, SpectrumBasis, FullSpectrumBasis
+from TAE.models.basis import DoubleSigmoid, SpectrumBasis, FullSpectrumBasis, SpectrumBasis2
 from TAE.models.embeddings import PositionalEncoding
 import torch.nn.init as init
 from TAE.datasets.utils import BAND_IDX_MAP
+from TAE.models.spectral_decoder import SpectralDecoder
+import math
 
 @register_module
 class SmallParametricDecoder(nn.Module):
@@ -943,7 +946,7 @@ class SigmoidBasisDecoder(nn.Module):
 
         return result
     
-
+# NOTE: Remove
 @register_module
 class DoubleSigmoidBasisDecoder(nn.Module):
     def __init__(
@@ -1137,19 +1140,7 @@ class DoubleSigmoidBasisDecoder(nn.Module):
 
         if self.sed_mode:
             t_expanded = t[:, :, None, :].expand(-1, -1, self.band_emb_dim, self.num_basis) # (B, T, E, K)
-            #e_b = self.softmax(self.band_emb(band_idx[:, :, 0]))[..., None] #** 2
-            e_b = self.band_emb(band_idx[:, :, 0])[..., None]** 2
-        else:
-            t_expanded = t.expand(-1, -1, self.num_basis) # (B, T, K)
-            e_b = None
-
-        if self.include_redshift:
-            #params['redshift'] = self.softplus(params['redshift']) - np.log(2) # Allow for small negative redshift and unbounded positive
-            #t_expanded = t_expanded / (1 + params['redshift']) # convert time to rest frame
-            params['rise_rate'] /= (1 + params['redshift'])
-            params['decline_rate'] /= (1 + params['redshift'])
-            params['width'] *=  (1 + params['redshift'])
-            params['amplitude'] = params['amplitude'] / torch.square(1 + params['redshift']) # Convert luminoisty to rest_frame\
+            #e_b = self.softmax(self.band_emb(band_idx[:, :, 0]))[..., No from -0.5 to 5params['redshift']) # Convert luminoisty to rest_frame\
             # NOTE: Should mu spacing account for redshift?  Redshifting t kind of already does this
         
         #basis = self.basis(t_expanded, params['amplitude'], params['rise_rate'], params['decline_rate'], params['offset'], params['width'])
@@ -1201,6 +1192,8 @@ class DoubleSigmoidBasisDecoder(nn.Module):
 
 @register_module
 class SpectrumBasisDecoder(nn.Module):
+
+    REQUIRES_EXTERNAL_BAND_EMBEDDING = False
     def __init__(
         self, latent_dim=128, 
         hidden=128, num_basis=8, 
@@ -1234,11 +1227,18 @@ class SpectrumBasisDecoder(nn.Module):
         wave_min=None,
         wave_max=None,
         bandpass_embedding=None,
+        log_wave=False,
+        omega_wave=1.0,
+        norm_wave=False,
+        multihead=True,
+        precompute_band_flux=False,
+        skip_postprocess=False,
         **kwargs,
     ):
         super().__init__()
         self.num_basis = num_basis
         self.nlayers = nlayers
+        self.precompute_band_flux = precompute_band_flux
         self.logscale_output = logscale_output
         self.band_emb_dim = BAND_EMB_DIM
         self.parameter_n_layers = parameter_n_layers
@@ -1253,6 +1253,10 @@ class SpectrumBasisDecoder(nn.Module):
         self.norm_band_embedding = norm_band_embedding
         self.embedding_expansion = embedding_expansion
         self.use_modular_basis = use_modular_basis
+        self.log_wave=log_wave
+        self.omega_wave=omega_wave
+        self.norm_wave=norm_wave
+        self.skip_postprocess = skip_postprocess
 
         self.band_embedding_files = band_embedding_files
 
@@ -1321,7 +1325,7 @@ class SpectrumBasisDecoder(nn.Module):
                     dropout=dropout,
                     norm=norm,
                     n_heads=1,
-                ), nn.Softmax(-1) if self.use_logspace else nn.LogSoftmax(-1)
+                ), nn.Softmax(-1) if not self.use_logspace else nn.LogSoftmax(-1)
             )
 
         partial_network = lambda n_features, n_output: nn.Sequential(
@@ -1334,7 +1338,7 @@ class SpectrumBasisDecoder(nn.Module):
                 activation=activation,
                 dropout=dropout,
                 norm=norm,
-                n_heads=n_output if not self.full_spectrum else self.num_basis,
+                n_heads=(n_output if multihead else 1) if not self.full_spectrum else self.num_basis,
                 norm_first=norm_first
             )
         )
@@ -1362,7 +1366,8 @@ class SpectrumBasisDecoder(nn.Module):
         
         self.band_dropout = nn.Dropout(band_dropout) # Used for the band embedding to prevent too much weight in one band
         self.band_softmax = nn.Softmax(dim=2)
-        self.log10e = np.log10(np.e)
+        self.register_buffer('log10e', torch.tensor(np.log10(np.e)))
+        #self.log10e = torch.tensor(np.log10(np.e))
 
         # --------------------------------------------------------------------- #
         self.global_parameters = ['global_offset', 'global_amplitude', 'redshift']
@@ -1372,7 +1377,7 @@ class SpectrumBasisDecoder(nn.Module):
 
         #self.basis.compile()
         #self.to_params.compile()
-        self.compile(mode='max-autotune')
+        #self.compile(mode='max-autotune')
 
 
     def set_parameter_names(self):
@@ -1406,7 +1411,17 @@ class SpectrumBasisDecoder(nn.Module):
     
     def get_basis(self, time, wavelength, z, params):
 
-        wave_basis, time_basis = self.basis(time, wavelength, z[..., self.dof:]) # (batch_size, seq_len, wavelength_len, 1 x num_basis)
+        if self.log_wave:
+            in_wave_ = torch.log(wavelength)
+        else:
+            in_wave_ = wavelength
+
+        if self.norm_wave:
+            in_wave = in_wave_ / in_wave_.max(dim=2, keepdim=True).values
+        else:
+            in_wave = in_wave_
+
+        wave_basis, time_basis = self.basis(time, in_wave*self.omega_wave, z[..., self.dof:]) # (batch_size, seq_len, wavelength_len, 1 x num_basis)
         # wave_basis = F.sigmoid(wave_basis) # Constrain from 0 to 1
         if self.separable or self.use_modular_basis:
             #time_basis = F.sigmoid(time_basis) # Constrain from 0 to 1
@@ -1530,6 +1545,307 @@ class SpectrumBasisDecoder(nn.Module):
 
 
         f = f.sum(dim=-1)
+        if self.skip_postprocess:
+            return f
+        if self.logscale_output: # In theory this should work better with redshifts due to amplitude scaling
+            #light_curve = (torch.sign(f)*torch.log10(1+torch.absolute(f)) - 0.5) 
+            light_curve = (torch.special.xlog1py(torch.sign(f)*self.log10e, torch.absolute(f)) - 0.5)
+        else:
+            light_curve = (f - 0.5) 
+
+        return light_curve
+
+    @torch.jit.export
+    def forward(self, z: torch.Tensor, t: torch.Tensor, band_idx: torch.Tensor, return_parameters: bool=False, redshift=None, return_basis: bool=False):
+        """
+        Args
+        ----
+        z        : (B, latent_dim)
+        t        : (B, T, 1)
+        band_idx : (B, T, 1)
+
+        Returns
+        -------
+        out : (B, T, 1)  scaled flux
+        """
+        # (B, T, E, K, N)  last dim = (μ_raw, w_raw, log σ)
+
+        params = self.get_params(z, redshift=redshift)
+
+        time, wavelength = self.get_temporal_spatial_grid(t, self.lambda_grid, params)
+
+        wave_basis, time_basis = self.get_basis(time, wavelength, z, params) # (batch_size, seq_len, wavelength_len, 1 x num_basis)
+
+        if self.precompute_band_flux:
+            band_idx_ = band_idx # B x T x 1
+            band_idx = torch.arange(self.band_emb.emb.num_embeddings, device=band_idx.device)[None, :, None] # (1 x NUM_BANDS x 1)
+        e_b = self.get_band_embedding(band_idx, return_log=self.use_logspace) # (B, T, E, 1)
+        wave_basis = self.apply_band_filters(wave_basis, e_b) # (B, T, 1, N) or (B, 1, 1, N) or (B x NUM_BANDS x 1 x N)
+        if self.precompute_band_flux:
+            wave_basis = torch.gather(wave_basis, 1, band_idx_.unsqueeze(-1).expand(-1, -1, -1, wave_basis.shape[-1])) # B x T x 1 x N
+
+        if not self.separable:
+            basis = wave_basis # (B, T, 1, N)
+        else:
+            if self.use_logspace:
+                basis = wave_basis + time_basis
+            else:
+                basis = wave_basis * time_basis # (B, T, 1, N)
+
+        if return_basis:
+            full_basis = basis / self.num_basis
+
+        if self.weight_bases:
+            if self.use_logspace:
+                basis = torch.logsumexp(basis + self.get_basis_weights(z), dim=-1, keepdim=True)
+            else:
+                basis = torch.sum(basis * self.get_basis_weights(z), dim=-1, keepdim=True) #(B, T, 1, 1)
+        else:
+            if self.use_logspace:
+                 basis = torch.logsumexp(basis, dim=-1, keepdim=True) - np.log(self.num_basis) # (B, T, 1, 1)
+            else:
+                basis = torch.mean(basis, dim=-1, keepdim=True) # (B, T, 1, 1)
+
+        if self.use_logspace:
+            basis = torch.exp(basis.clamp(min=-20.0, max=20.0))
+        f = self.post_process(basis) # (B, T, 1)
+
+        if return_parameters:
+            result = (f, params)
+            if return_basis:
+                result = (*result, full_basis)
+        else:
+            result = f
+            if return_basis:
+                result = (result, full_basis)
+
+        return result
+  
+
+class CoordinateBasisDecoder(nn.Module):
+
+    def __init__(self, model, positional_encoding=None, compute_log=None, concatenate_coordinates=True, add_coordinates=False):
+
+        super().__init__()
+        self.model = model
+        self.positional_encoding = positional_encoding
+        self.compute_log = compute_log
+        self.concatenate_coordinates = concatenate_coordinates
+        self.add_coordinates = add_coordinates
+
+    def handle_logscale(self, x):
+        '''meant to be overwritten'''
+        if self.compute_log:
+            return x
+        else:
+            return x
+
+    def forward(self, embedding, coordinate):
+        """
+        Args
+        ----
+        embedding        : (B, embedding_dim)
+        coordinate       : (B, coordinate length)
+
+        Returns
+        -------
+        spectrum components : (B, L, N)
+        """
+        coordinate = coordinate.unsqueeze(-1)
+        embedding = embedding.unsqueeze(-2)
+
+        coordinate = coordinate.expand(embedding.size(0), -1, -1) # B x L x 1
+        embedding = embedding.expand(-1, coordinate.size(1), -1) # B x L x N
+
+
+        if self.concatenate_coordinates:
+            model_inputs = torch.cat([coordinate, embedding], dim=-1) # Input Dim would be (B x L x 1+z_dim) 
+        else:
+            model_inputs = embedding
+        if self.add_coordinates:
+            model_inputs = model_inputs + coordinate
+        if self.positional_encoding is not None:
+            model_inputs = self.positional_encoding(model_inputs, x=coordinate)
+        basis = self.model(model_inputs) # (batch_size, coordinate_len, num_basis)
+        basis = self.handle_logscale(basis)
+
+        return basis
+
+@register_module
+class SpectrumBasisWavelengthComponentDecoder(CoordinateBasisDecoder):
+
+    def handle_logscale(self, wave_basis):
+
+        # Constrain sum to 1 along wave axis
+        if self.compute_log:
+            wave_basis = F.log_softmax(wave_basis, dim=-2) #- math.log(wave_basis.shape[-1])
+        else:
+            wave_basis = F.softmax(wave_basis, dim=-2) #/ wave_basis.shape[-1] 
+        return wave_basis # (B, L, N)
+
+@register_module
+class SpectrumBasisTimeComponentDecoder(CoordinateBasisDecoder):
+
+    def handle_logscale(self, time_basis):
+
+        if self.compute_log:
+            time_basis = time_basis - math.log(time_basis.size(-1))
+        else:
+            time_basis = time_basis / time_basis.size(-1)
+
+        return time_basis    
+
+@register_module
+class ModularSpectrumDecoder(nn.Module):
+
+    REQUIRES_EXTERNAL_BAND_EMBEDDING = True
+
+    def __init__(self, time_decoder, wavelength_decoder, redshift_decoder, amplitude_decoder, offset_decoder):
+
+        super().__init__()
+
+        self.time_decoder = time_decoder
+        self.wavelength_decoder = wavelength_decoder
+        self.redshift_decoder = redshift_decoder
+        self.amplitude_decoder = amplitude_decoder
+        self.offset_decoder = offset_decoder
+
+        assert self.time_decoder.compute_log == self.wavelength_decoder.compute_log, "Both time_decoder and wavelength_decoder must have the same value for `compute_log`"
+        self.compute_log = self.time_decoder.compute_log
+
+    def compute_parameters(self, z):
+
+        redshift = F.softplus(self.redshift_decoder(z).squeeze(-1)*5+20) - math.log(2)
+        amplitude = self.amplitude_decoder(z).squeeze(-1)
+        offset = self.offset_decoder(z).squeeze(-1)
+
+        return {'redshift': redshift, 'amplitude': amplitude, 'offset': offset}
+
+    def compute_wavelength_basis(self, z, wavelength):
+
+        return self.wavelength_decoder(z, wavelength)
+
+    def compute_time_basis(self, z, time):
+
+        return self.time_decoder(z, time)
+
+    def compute_photometry(self, wavelength_basis, band_idx, bandpass_embedding_cls):
+        # Wavelength basis must be B x L x N
+        # band_idx must be B
+        # output is * x N
+
+        b, l, n = wavelength_basis.shape
+        wavelength_basis = wavelength_basis.reshape(-1, l, n)
+        b_star = wavelength_basis.size(0)
+        band_idx = band_idx.reshape(b_star, -1)
+
+        wavelength_basis = bandpass_embedding_cls.integrate_spectrum(wavelength_basis, band_idx, log=self.compute_log)
+        wavelength_basis = wavelength_basis.reshape(b, band_idx.size(-1), n)
+
+        return wavelength_basis
+
+    def merge_basis(self, time_basis, wavelength_basis):
+        # time_basis is B x T x N
+        # wavelength_basis is B x T x N
+
+        # returns B x T x *
+
+        return torch.logsumexp((time_basis + wavelength_basis), dim=-1) if self.compute_log else (time_basis * wavelength_basis).sum(-1)
+
+    def forward(self, z, time, wavelength, band_idx, band_embedding_cls, return_parameters=False):
+        # z: B x E
+        # time: B x T
+        # wavelength: B x L
+        # band_idx: B
+
+        parameters = self.compute_parameters(z)
+        redshift, amplitude, offset = parameters['redshift'].unsqueeze(-1), parameters['amplitude'].unsqueeze(-1), parameters['offset'].unsqueeze(-1)
+        time = time / (1 + redshift) - offset # This happens outside because t/(1+z) is in rest frame and offset is in observer frame
+        wavelength = wavelength / (1 + redshift)
+
+        wavelength_basis = self.compute_wavelength_basis(z, torch.log(wavelength)) # B x L x N
+        time_basis = self.compute_time_basis(z, time) # B x T x N
+
+        normalized_photometry_components = self.compute_photometry(wavelength_basis, band_idx, band_embedding_cls) # B x T x N
+        photometry = self.merge_basis(time_basis, normalized_photometry_components) # B x T
+        photometry = torch.exp((photometry + amplitude).clamp_max(22.0)) if self.compute_log else photometry * amplitude
+
+        return (photometry, parameters) if return_parameters else photometetry
+
+
+@register_module
+class SeparableSpectrumBasisDecoder2(nn.Module):
+    def __init__(
+        self, 
+        parametric_basis,
+        wave_basis,
+        time_basis,
+        bandpass_embedding,
+        dof = 3,
+        use_logspace=False, # Note: Put this in the transmission integration class
+        logscale_output=False, # Ditto
+        **kwargs,
+    ):
+        super().__init__()
+
+        self.use_logspace = use_logspace
+        self.logscale_output = logscale_output
+
+
+        self.parameteric_basis = parametric_basis
+        self.wave_basis = wave_basis
+        self.time_basis = time_basis
+        self.dof = self.parametric_basis.dof
+
+        self.band_emb = bandpass_embedding
+        self.lambda_grid = self.band_emb.lambda_grid
+        
+        self.log10e = np.log10(np.e)
+
+        self.compile(mode='max-autotune')
+    
+    
+    def get_basis(self, time, wavelength, z):
+
+        return self.wave_basis(wavelength, z[..., self.dof:]), self.time_basis(time, z[..., self.dof])
+    
+    def get_band_embedding(self, band_idx, return_log=False):
+
+
+        e_b = self.band_emb(band_idx[:, :, 0]) # (B, T, E, 1)
+        return e_b
+
+    def get_temporal_spatial_grid(self, time, wavelength, params):
+
+        wavelength = wavelength / (1 + params['redshift'])[..., None, None] # (B, S, W)
+        time = time / (1 + params['redshift'])[..., None, None] - params['global_offset'][..., None, None] / (1 + params['redshift'])[..., None, None] # (B, S, W) #TODO: Reorder this!  Offset before scale!
+
+        return time, wavelength
+
+    def logsumexp_trapz(self, y, x):
+
+        dx = torch.log(x[:, :, 1:] - x[:, :, :-1])
+        y_minus = y[:, :, :-1]
+        y_plus = y[:, :, 1:]
+        term = y_minus + F.softplus(y_plus - y_minus) + dx - np.log(2)
+        logsum = torch.logsumexp(term, dim=2)
+        return logsum
+
+    def apply_band_filters(self, sed_surface, e_b):
+
+        #return (e_b * sed_surface).sum(dim=2, keepdim=True) / (e_b).sum(dim=2, keepdim=True)
+        if self.use_logspace: # assumes SED surface and e_b are already in logspace, lambda_grid is linear space
+            x = self.lambda_grid[..., None]
+            log_x = torch.log(x)
+            return (self.logsumexp_trapz(e_b + sed_surface + log_x, x=x) - self.logsumexp_trapz(e_b + log_x, x=x))[:, :, None] 
+
+        else:
+            return (torch.trapezoid(e_b * sed_surface * self.lambda_grid[..., None], x=self.lambda_grid[..., None], dim=2) / torch.trapezoid(e_b*self.lambda_grid[..., None], x=self.lambda_grid[..., None], dim=2).clamp_min(1e-5))[:, :, None]
+
+    
+    def post_process(self, f):
+
+        f = f.sum(dim=-1)
         if self.logscale_output: # In theory this should work better with redshifts due to amplitude scaling
             #light_curve = (torch.sign(f)*torch.log10(1+torch.absolute(f)) - 0.5) 
             light_curve = (torch.special.xlog1py(torch.sign(f)*self.log10e, torch.absolute(f)) - 0.5)
@@ -1553,36 +1869,23 @@ class SpectrumBasisDecoder(nn.Module):
         """
         # (B, T, E, K, N)  last dim = (μ_raw, w_raw, log σ)
 
-        params = self.get_params(z, redshift=redshift)
+        params = self.parametric_basis(z)
 
-        time, wavelength = self.get_temporal_spatial_grid(t, self.lambda_grid, params)
+        time, wavelength = self.get_temporal_spatial_grid(t, self.lambda_grid)
 
         wave_basis, time_basis = self.get_basis(time, wavelength, z, params) # (batch_size, seq_len, wavelength_len, 1 x num_basis)
 
         e_b = self.get_band_embedding(band_idx, return_log=self.use_logspace) # (B, T, E, 1)
         wave_basis = self.apply_band_filters(wave_basis, e_b) # (B, T, 1, N) or (B, 1, 1, N)
 
-        if not self.separable:
-            basis = wave_basis # (B, T, 1, N)
-        else:
-            if self.use_logspace:
-                basis = wave_basis + time_basis
-            else:
-                basis = wave_basis * time_basis # (B, T, 1, N)
-
-        if self.weight_bases:
-            if self.use_logspace:
-                basis = torch.logsumexp(basis + self.get_basis_weights(z), dim=-1, keepdim=True)
-            else:
-                basis = torch.sum(basis * self.get_basis_weights(z), dim=-1, keepdim=True) #(B, T, 1, 1)
-        else:
-            if self.use_logspace:
-                 basis = torch.logsumexp(basis, dim=-1, keepdim=True) - np.log(self.num_basis) # (B, T, 1, 1)
-            else:
-                basis = torch.mean(basis, dim=-1, keepdim=True) # (B, T, 1, 1)
-
         if self.use_logspace:
-            basis = torch.exp(basis.clamp(min=-20.0, max=20.0))
+            basis_ = wave_basis + time_basis
+            log_basis = torch.logsumexp(basis_, dim=-1, keepdim=True) - np.log(basis.shape[-1])
+            basis = torch.exp(log_basis.clamp(min=-20.0, max=20.0))
+        else:
+            basis_ = wave_basis * time_basis # (B, T, 1, N)
+            basis = torch.mean(basis_, dim=-1, keepdim=True) * params['global_amplitude'] / (1 + params['redshift'])
+
         f = self.post_process(basis) # (B, T, 1)
 
         if return_parameters:
@@ -1769,6 +2072,7 @@ class UnconstrainedSigmoidBasisDecoder(nn.Module):
             result = (f, parameters)
 
         return result
+
 
 
 

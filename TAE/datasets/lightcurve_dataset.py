@@ -485,6 +485,8 @@ def enhanced_collate_fn_(batch):
     }
     return coll
 
+
+
 def enhanced_collate_fn(batch):
     """
     Pads a batch of light curves (partial and full) for training.
@@ -537,8 +539,36 @@ def enhanced_collate_fn(batch):
         if batch[0]['redshift'] is not None:
             coll.update(
                 {'redshift': torch.tensor([b["redshift"][0, 0] for b in batch])})
+        if batch[0]['redshift_error'] is not None:
+            coll.update(
+                {'redshift_error': torch.tensor([b["redshift_error"][0, 0] for b in batch])})
     return coll
 
+def enhanced_collate_fn_n_views(batch):
+    """
+    Multiple Lightcurve augmentation views for potential JEPA models.
+    """
+    output = {}
+    output.update(enhanced_collate_fn(batch)) # Normal Collate
+
+    # global view collate
+    n_global_views = len([key for key in batch[0] if 'x_input_g' in key])
+    for i in range(n_global_views):
+        sub_view_keys = [key for key in batch[0] if f'_g{i}' in key]
+        batches = [{key.strip(f'_g{i}'): b[key] for key in sub_view_keys} for b in batch]
+        batch_stacked = enhanced_collate_fn(batches)
+        batch_stacked = {f"{key}_g{i}": value for key, value in batch_stacked.items()}
+        output.update(batch_stacked)
+
+    # Local view collate
+    n_views = len([key for key in batch[0] if 'x_input_v' in key])
+    for i in range(n_views):
+        sub_view_keys = [key for key in batch[0] if f'_v{i}' in key]
+        batches = [{key.strip(f'_v{i}'): b[key] for key in sub_view_keys} for b in batch]
+        batch_stacked = enhanced_collate_fn(batches)
+        batch_stacked = {f"{key}_v{i}": value for key, value in batch_stacked.items()}
+        output.update(batch_stacked)
+    return output
 
 # ======================================
 # PyTorch Lightning DataModule

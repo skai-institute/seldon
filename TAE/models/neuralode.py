@@ -1,10 +1,13 @@
 import torch
 from torch import nn
-from TAE.models.ModelNN import ResNet, SimpleHyperMLP
+from TAE.models.ModelNN import ResNet
 from TAE.util import register_module
 import torch.nn.functional as F
-from torchdiffeq import odeint_adjoint as odeint
 import torchode as tode
+from torchode.solution import Solution
+from torchode.interpolation import FourthOrderPolynomialInterpolation
+from torchode.single_step_methods.runge_kutta import ERKState
+
 
 @register_module
 class ExponentialODESolver(nn.Module):
@@ -63,18 +66,179 @@ class ExponentialODESolver(nn.Module):
 
         return ts, ys
 
+
+
+
+def init_step_method(
+    step_method,
+    term,
+    problem,
+    f0,
+    stats,
+    args,
+):
+    if step_method.tableau.fsal:
+        term_ = term
+        if torch.jit.is_scripting() or term_ is None:
+            assert term is None, "The integration term is fixed for JIT compilation"
+            term_ = term
+        assert term_ is not None
+
+        if f0 is None:
+            prev_vf1 = term_.vf(problem.t_start, problem.y0, stats, args)
+        else:
+            prev_vf1 = f0
+    else:
+        prev_vf1 = None
+
+    return ERKState(
+        tableau=step_method.tableau,
+        prev_vf1=prev_vf1,
+    )
+# For faster ODE solver,
+# We can use the Term directly with it's vf method
+# which computes dy directly from t, y0, stats, and args (term_args)
+# and the UnwrappingODETerm class wraps this taking in
+# t, y, stats, args=(batch_size, t_intercept, t_slope, term_args)
+# There is also step_method.step(term, running, y, t, dt, method_state, stats, args)
+# method_state comes from step_method.init(term, problem, f0, stats=stats, args=args)
+# f0 is optional if it is part of the problem object
 @register_module
-class ODESolver(nn.Module):
+class FasterODESolver(nn.Module):
 
     def __init__(self, ode_net, atol=1e-6, rtol=1e-3, pcoeff=0.2, icoeff=0.5, 
-            dcoeff=0.0, dt_max=0.5, dt_min=0.0, use_fixed_solver=False, fixed_solver_steps=1):
+            dcoeff=0.0, dt_max=0.5, dt_min=0.0, use_fixed_solver=False, fixed_solver_steps=1, with_args=False, use_fast_solver=True):
 
         super().__init__()
 
         self.ode_net = ode_net
         self.fixed_solver_steps = fixed_solver_steps
         self.use_fixed_solver = use_fixed_solver
-        self.term = tode.ODETerm(self.ode_net)
+        self.use_fast_solver = use_fast_solver
+        self.with_args = with_args
+        self.term = tode.ODETerm(self.ode_net, with_stats=False, with_args=with_args)
+        self.step_method = tode.Tsit5(self.term)
+        if use_fixed_solver:
+            self.step_size_controller = tode.FixedStepController()
+        else:
+            self.step_size_controller = tode.PIDController(
+                atol=atol, rtol=rtol, pcoeff=pcoeff, icoeff=icoeff, 
+                dcoeff=dcoeff, term=self.term, dt_max=dt_max, dt_min=dt_min
+            )
+        self.register_buffer('tableau_a', self.step_method.tableau.a.clone().to(torch.float32))
+        self.register_buffer('tableau_b', self.step_method.tableau.b.clone().to(torch.float32))
+        self.register_buffer('tableau_c', self.step_method.tableau.c.clone().to(torch.float32))
+        self.register_buffer('tableau_b_err', self.step_method.tableau.b_err.clone().to(torch.float32))
+        self.register_buffer('tableau_b_other', self.step_method.tableau.b_other.clone().to(torch.float32))
+
+        
+        self.solver = tode.AutoDiffAdjoint(self.step_method, 
+                                           self.step_size_controller, 
+                                           backprop_through_step_size_control=False)
+
+    
+    def build_interpolation(self, data):
+        y0 = data.y0
+        dt = data.dt.to(dtype=y0.dtype)
+        f0 = data.k[0]
+        b = data.tableau.b_other
+        assert b is not None
+
+        B = torch.einsum("b, cs, sbf -> cbf", dt, b, data.k)
+        c, b, a = B[0], B[1], B[2]
+        d = dt.unsqueeze(-1) * f0
+        e = y0
+
+        coefficients = (e, d, c, b, a)
+        return FourthOrderPolynomialInterpolation(
+            data.t0, data.t0 + data.dt, coefficients
+        )
+
+
+    def solve(self, problem, dt0, args=None):
+
+        stats = {}
+        self.term.init(problem, stats)
+        device, batch_size = problem.device, problem.batch_size
+        convergence_order = self.step_method.convergence_order()
+        dt, controller_state, f0 = self.step_size_controller.init(
+            self.term, problem, convergence_order, dt0, stats=stats, args=args
+        )
+        t_start, t_end, t_eval = problem.t_start, problem.t_end, problem.t_eval
+        t = t_start
+        time_direction = problem.time_direction.to(dtype=t_start.dtype)
+        method_state = init_step_method(self.step_method, self.term, problem, f0, stats=stats, args=args)
+        self.step_method.tableau.c = self.tableau_c
+        self.step_method.tableau.b = self.tableau_b
+        self.step_method.tableau.a = self.tableau_a
+        self.step_method.tableau.b_err = self.tableau_b_err
+        self.step_method.tableau.b_other = self.tableau_b_other
+        running = problem.y0.new_ones(batch_size, dtype=torch.bool)
+        step_out = self.step_method.step(
+                self.term, running, problem.y0, t, dt, method_state, stats=stats, args=args
+            )
+        step_result, interp_data, method_state_next, method_status = step_out
+
+        interpolation = self.build_interpolation(interp_data)
+        y_end = interpolation.evaluate(
+                        t_end, torch.arange(batch_size, device=device)
+                    )
+        return Solution(
+                    ts=t_end[:, None], ys=y_end[:, None], stats=stats, status=method_status
+                )
+        
+
+    def forward(self, x, t_eval=None, t_start=None, t_end=None, args=None):
+        
+        if self.use_fixed_solver:
+            if t_eval is None:
+                dt0 = (t_end-t_start)/self.fixed_solver_steps
+            else:
+                dt0 = (t_eval[:, -1] - t_eval[:, 0])/self.fixed_solver_steps
+            if self.fixed_solver_steps == 1 and self.use_fast_solver:
+                sol = self.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), dt0=dt0, args=args)
+            else:
+                sol = self.solver.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), dt0=dt0, args=args)
+        else:
+            if t_start is not None and t_end is not None:
+                t_end = torch.where((t_start == t_end), t_end + (t_start == t_end) * 1e-3, t_end) # prevents fixed solver from breaking
+            sol = self.solver.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), args=args)
+
+        return sol.ts, sol.ys
+
+    @torch.jit.export
+    def forward(self, x, t_eval=None, t_start=None, t_end=None, args=None):
+        
+        if self.use_fixed_solver:
+            if t_eval is None:
+                dt0 = (t_end-t_start)/self.fixed_solver_steps
+            else:
+                dt0 = (t_eval[:, -1] - t_eval[:, 0])/self.fixed_solver_steps
+            if self.fixed_solver_steps == 1 and self.use_fast_solver:
+                sol = self.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), dt0=dt0, args=args)
+            else:
+                sol = self.solver.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), dt0=dt0, args=args)
+        else:
+            if t_start is not None and t_end is not None:
+                t_end = torch.where((t_start == t_end), t_end + (t_start == t_end) * 1e-3, t_end) # prevents fixed solver from breaking
+            sol = self.solver.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), args=args)
+
+        return sol.ts, sol.ys
+
+
+@register_module
+class ODESolver(nn.Module):
+
+    def __init__(self, ode_net, atol=1e-6, rtol=1e-3, pcoeff=0.2, icoeff=0.5, 
+            dcoeff=0.0, dt_max=0.5, dt_min=0.0, use_fixed_solver=False, fixed_solver_steps=1, with_args=False):
+
+        super().__init__()
+
+        self.ode_net = ode_net
+        self.fixed_solver_steps = fixed_solver_steps
+        self.use_fixed_solver = use_fixed_solver
+        self.with_args = with_args
+        self.term = tode.ODETerm(self.ode_net, with_stats=False, with_args=with_args)
         self.step_method = tode.Tsit5(self.term)
         if use_fixed_solver:
             self.step_size_controller = tode.FixedStepController()
@@ -86,14 +250,14 @@ class ODESolver(nn.Module):
         
         self.solver = tode.AutoDiffAdjoint(self.step_method, 
                                            self.step_size_controller, 
-                                           backprop_through_step_size_control=True)
+                                           backprop_through_step_size_control=False)
         #self.solver = tode.BacksolveAdjoint(self.term, self.step_method, self.step_size_controller)
         #self.jit_solver = torch.compile(self.solver)
-        self.compile(mode='max-autotune-no-cudagraphs')
+        #self.compile(mode='max-autotune-no-cudagraphs')
         
 
     @torch.jit.export
-    def forward(self, x, t_eval=None, t_start=None, t_end=None):
+    def forward(self, x, t_eval=None, t_start=None, t_end=None, args=None):
         
         if self.use_fixed_solver:
             if t_eval is None:
@@ -101,11 +265,11 @@ class ODESolver(nn.Module):
             else:
                 dt0 = (t_eval[:, -1] - t_eval[:, 0])/self.fixed_solver_steps
 
-            sol = self.solver.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), dt0=dt0)
+            sol = self.solver.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), dt0=dt0, args=args)
         else:
             if t_start is not None and t_end is not None:
                 t_end = torch.where((t_start == t_end), t_end + (t_start == t_end) * 1e-3, t_end) # prevents fixed solver from breaking
-            sol = self.solver.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end))
+            sol = self.solver.solve(tode.InitialValueProblem(y0=x, t_eval=t_eval, t_start=t_start, t_end=t_end), args=args)
 
         return sol.ts, sol.ys
 
@@ -131,44 +295,6 @@ class ODEDecoder(nn.Module):
         ts, h_p = self.integrator(hx, time.expand(hx.shape[0], -1))
         return ts, h_p
     
-@register_module
-class HyperODESolver(nn.Module):
-
-    def __init__(self, hidden_size, hyper_hidden_dim, num_layers=3, activation="Softplus", dt=0.0, batch_first=True, device=None):
-        super().__init__()
-
-        self.hidden_size = hidden_size
-        self.device=device
-        self.dt = dt
-        self.batch_first = batch_first
-        self.hyper_hidden_dim = hyper_hidden_dim
-        self.num_layers = num_layers
-
-        self.mlp = SimpleHyperMLP(input_dim=hidden_size, 
-                                  output_dim=hidden_size, 
-                                  hidden_dim=hidden_size,
-                                  hyper_hidden_dim=hyper_hidden_dim,
-                                  activation=activation, 
-                                  input_dim_cond=1,
-                                  num_layers=num_layers)
-        
-    def forward(self, hx, time):
-        # time: (B, S)
-        # hx: (B, E)
-        #import sys
-        #print(time.shape, hx.shape, file=sys.stderr)
-        dt = (time[:, 1:] - time[:, :-1])[..., None] # (B, S*, 1), S* is number of time points minus 1
-        _, sequence_length, _ = dt.shape
-        #print(dt.shape, sequence_length, file=sys.stderr)
-        output = [hx]
-        h_t_minus_1 = hx
-        for i in range(sequence_length):
-            hx = h_t_minus_1 + self.mlp(h_t_minus_1, dt[:, i]) # dt[:, i] is (B, 1)
-            output.append(hx)
-            h_t_minus_1 = hx
-        solution = torch.stack(output).transpose(0, 1) # The first output value should always be the input (B, S, E)
-        #print(solution.shape, file=sys.stderr)
-        return time, solution
 
 @register_module
 class RNNODECell(nn.Module):
@@ -185,7 +311,10 @@ class RNNODECell(nn.Module):
         self.input_size = self.rnn_cell.input_size
 
     #@torch.jit.export
-    def forward(self, x0, x1, t0, t1, mask0, mask1, hx=None):
+    #@torch.compiler.nested_compile_region
+    #@torch.jit.export
+    #@torch.compiler.nested_compile_region
+    def forward(self, x0, x1, t0, t1, mask0, mask1, hx=None, args=()):
         # RNNUpdate and ODE Intgrate from t0 to t1
         # x0, x1: (batch_size x num_features)
         # t0, t1: (batch_size)
@@ -196,10 +325,10 @@ class RNNODECell(nn.Module):
             hx = torch.zeros(batch_size, self.hidden_size, device=x0.device)
   
         #hx = torch.where((t0 == t1)[..., None], hx, self.ode_solver(hx, t_start=t0, t_end=t1)[1][..., -1, :])
-        hx = torch.where(mask0[..., None], hx, self.ode_solver(hx, t_start=t0, t_end=t1)[1][..., -1, :])
-        hx = torch.where(mask1[..., None], self.rnn_cell(x1, hx), hx)
+        hx1 = torch.where(mask0.unsqueeze(-1), hx, self.ode_solver(hx, t_start=t0, t_end=t1, args=args)[1][..., -1, :])
+        hx2 = torch.where(mask1.unsqueeze(-1), self.rnn_cell(x1, hx1), hx1)
 
-        return hx
+        return hx2
 
 @register_module
 class PaddedRNNODECell(nn.Module):
@@ -271,6 +400,81 @@ class LNGRUCell(nn.Module):
         h_new = (1 - z) * hx + z * n
         return h_new
 
+
+@register_module
+class RNNODEEncoderV3(nn.Module):
+
+    def __init__(self, rnn_ode_cell, use_class_token=False, return_sequence=False):
+
+        super().__init__()
+        self.rnn_ode_cell = torch.compile(rnn_ode_cell, fullgraph=True)
+        self.integrator = rnn_ode_cell.ode_solver
+        self.hidden_size = self.rnn_ode_cell.hidden_size
+        self.use_class_token = use_class_token
+        self.return_sequence = return_sequence
+
+        if self.use_class_token:
+            self.class_token = nn.Parameter(torch.randn(1, self.hidden_size, requires_grad=True))
+        else:
+            self.class_token = 0
+
+        #self.compile(fullgraph=True)
+
+    def forward(self, x_input, t_input, mask_input, hx=None, reverse=True, pad_mask=None, args=None):
+
+        # RNNUpdate and ODE Intgrate from t0 to t1
+        # x: (batch_size x sequence_length x num_features)
+        # t: (batch_size x sequence_length)
+        # mask: (batch_size x sequence_length)
+        *lead, seq_len, num_features = x_input.size()
+        x = x_input.reshape(-1, seq_len, num_features).transpose(0, 1)
+        t = t_input.reshape(-1, seq_len).transpose(0, 1)
+        mask = mask_input.reshape(-1, seq_len).transpose(0, 1)
+        
+        sequence_length, batch_size, *_ = x.size()
+        if hx is None:
+            with torch.no_grad():
+                hx = torch.zeros(batch_size, self.hidden_size, device=x.device) + self.class_token
+    
+        if reverse:
+            x0, x1, t0, t1, mask0_, mask1 = x[1:], x[:-1], t[1:], t[:-1], mask[1:], mask[:-1]
+            with torch.no_grad():
+                if pad_mask is not None:
+                    mask0 = ~pad_mask[1:]
+                else:
+                    #mask0 = mask0_
+                    #mask0 = t0 == t1 # This is an inverted mask where True skips the ode.  Integrating 0 time has numerical stability issues with adaptive solvers
+                    mask0 = (~torch.cummax(mask0_.flip(dims=(0,)), dim=0).values.flip(dims=(0,))) | (t0 == t1)
+
+        else:
+            x0, x1, t0, t1, mask0_, mask1 = x[:-1], x[1:], t[:-1], t[1:], mask[:-1], mask[1:]
+            with torch.no_grad():
+                if pad_mask is not None:
+                    mask0 = ~pad_mask[:-1]
+                else:
+                    #mask0 = mask0_
+                    #mask0 = t0 == t1
+                    mask0 = (~torch.cummax(mask0_, dim=0).values) | (t0 == t1)
+
+        h_t = hx
+        outputs = []
+        i = 0
+        if reverse: i = sequence_length - 1 - i
+        torch.compiler.cudagraph_mark_step_begin()
+        h_t_minus_1 = h_t.clone()
+        h_t = torch.where(mask[i].unsqueeze(-1), self.rnn_ode_cell.rnn_cell(x[i], hx=h_t_minus_1),  h_t)
+        outputs.append(h_t)
+
+        for i in range(sequence_length - 1):
+            if reverse: i = sequence_length - 2 - i
+            h_t = self.rnn_ode_cell(x0[i], x1[i], t0[i], t1[i], mask0[i], mask1[i], hx=h_t_minus_1, args=[arg[:, i] for arg in args] if args is not None else None)
+            h_t_minus_1 = h_t.clone()
+            outputs.append(h_t_minus_1)
+
+        outputs = torch.stack(outputs, dim=1)
+
+        return outputs, h_t
+
 @register_module
 class RNNODEEncoderV2(nn.Module):
 
@@ -289,7 +493,7 @@ class RNNODEEncoderV2(nn.Module):
             self.class_token = 0
 
     @torch.jit.export
-    def forward(self, x, t, mask, hx=None, reverse=True, pad_mask=None):
+    def forward(self, x, t, mask, hx=None, reverse=True, pad_mask=None, args=None):
 
         # RNNUpdate and ODE Intgrate from t0 to t1
         # x: (batch_size x sequence_length x num_features)
@@ -308,7 +512,7 @@ class RNNODEEncoderV2(nn.Module):
             else:
                 #mask0 = mask0_
                 #mask0 = t0 == t1 # This is an inverted mask where True skips the ode.  Integrating 0 time has numerical stability issues with adaptive solvers
-                mask0 = (~torch.cummax(mask0_.flip(dims=(-1,)), dim=-1).values.flip(dims=(-1,))) | (t0 == t1)
+                mask0 = (~torch.cummax(mask0_.flip(dims=(1,)), dim=1).values.flip(dims=(1,))) | (t0 == t1)
 
         else:
             x0, x1, t0, t1, mask0_, mask1 = x[..., :-1, :], x[..., 1:, :], t[..., :-1], t[..., 1:], mask[..., :-1], mask[..., 1:]
@@ -317,7 +521,7 @@ class RNNODEEncoderV2(nn.Module):
             else:
                 #mask0 = mask0_
                 #mask0 = t0 == t1
-                mask0 = (~torch.cummax(mask0_, dim=-1).values) | (t0 == t1)
+                mask0 = (~torch.cummax(mask0_, dim=1).values) | (t0 == t1)
 
         h_t_minus_1 = hx.clone()
         h_t = hx.clone()
@@ -334,7 +538,7 @@ class RNNODEEncoderV2(nn.Module):
 
         for i in range(sequence_length - 1):
             if reverse: i = sequence_length - 2 - i
-            h_t = self.rnn_ode_cell(x0[..., i, :], x1[..., i, :], t0[..., i], t1[..., i], mask0[..., i], mask1[..., i], hx=h_t_minus_1)
+            h_t = self.rnn_ode_cell(x0[..., i, :], x1[..., i, :], t0[..., i], t1[..., i], mask0[..., i], mask1[..., i], hx=h_t_minus_1, args=[arg[:, i] for arg in args] if args is not None else None)
             if self.return_sequence:
                 outputs.append(h_t.clone())
             h_t_minus_1 = h_t.clone()
@@ -502,20 +706,62 @@ class ODEModelWrapper(nn.Module):
 
     '''A wrapper around a neural network to provide an interface to ODE solvers'''
 
-    def __init__(self, model, autonomous=True):
+    def __init__(self, model, autonomous=True, residual_proj_dim=None, dense_proj=True):
         super().__init__()
 
         self.model = model
         self.autonomous = autonomous
+        self.use_residual_proj = residual_proj_dim is not None
+        self.dense_proj = dense_proj
+        if self.use_residual_proj:
+            self.proj = nn.Linear(residual_proj_dim, residual_proj_dim)
+            nn.init.zeros_(self.proj.weight)
+            nn.init.zeros_(self.proj.bias)
+            if self.dense_proj:
+                self.in_proj = nn.Linear(residual_proj_dim, residual_proj_dim)
+                nn.init.zeros_(self.in_proj.weight)
+                nn.init.zeros_(self.in_proj.bias)
 
-    def forward(self, t, y):
+    def forward(self, t, y, args=None):
 
         if self.autonomous:
             input_data = y
+            if args is not None:
+                args = (t, *args)
+            else:
+                args = ()
         else:
             input_data = torch.cat([t[..., None], y], dim=-1)
 
-        return self.model(input_data)
+        if self.use_residual_proj:
+            if self.dense_proj:
+                return self.proj(self.model(input_data, *args) + self.in_proj(y))
+            return self.proj(self.model(input_data, *args) + y)
+        return self.model(input_data, *args)
+
+@register_module
+class GRUODEDriftCell(nn.Module):
+    '''https://arxiv.org/pdf/1905.12374'''
+
+    def __init__(self, hidden_dim):
+
+        super().__init__()
+
+        self.lin_h = nn.Linear(hidden_dim, 3*hidden_dim, bias=False)
+        self.lin_x = nn.Linear(hidden_dim, 3*hidden_dim, bias=False)
+
+    def forward(self, x, h):
+
+        h_proj = self.lin_h(h)
+        x_proj = self.lin_x(x)
+        hr, hz, hn = h_proj.chunk(3, dim=-1)
+        xr, xz, xn = x_proj.chunk(3, dim=-1)
+
+        r = torch.sigmoid(hr+xr)
+        z = torch.sigmoid(hz+xz)
+        g = torch.tanh(xn + r * hn)
+
+        return (1 - z) * (g - h)
 
 class ODEFunc(nn.Module):
 
