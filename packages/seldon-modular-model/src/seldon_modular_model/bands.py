@@ -18,14 +18,14 @@ ROMAN = "roman"
 # The contract spells LSST bands as single lower-case letters and Roman WFI
 # filters in upper case (``F062``); PS1 and DES are named here by the same
 # lower-case convention, since the contract does not name them.
-_LSST_BANDS = ("u", "g", "r", "i", "z", "y")
+LSST_BANDS = ("u", "g", "r", "i", "z", "y")
 _ZTF_BANDS = ("g", "r", "i")
 _PS1_BANDS = ("g", "r", "i", "z", "y")
 _DES_BANDS = ("u", "g", "r", "i", "z", "y")
 _ROMAN_BANDS = ("F062", "F087", "F106", "F129", "F146", "F158", "F184", "F213")
 
 CHECKPOINT_BAND: dict[Pair, str] = {
-    **{(LSST, b): f"lsst{b}" for b in _LSST_BANDS},
+    **{(LSST, b): f"lsst{b}" for b in LSST_BANDS},
     **{(ZTF, b): f"ztf{b}" for b in _ZTF_BANDS},
     **{(PS1, b): f"ps1::{b}" for b in _PS1_BANDS},
     **{(DES, b): f"des{b}" for b in _DES_BANDS},

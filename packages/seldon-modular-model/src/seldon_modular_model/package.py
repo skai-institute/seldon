@@ -27,15 +27,19 @@ from seldon_model_contract import (
 
 from seldon_modular_model.bands import (
     ACCEPTED,
+    CLASS_NAMES,
     LSST,
+    LSST_BANDS,
     MAX_POINTS,
     MIN_POINTS,
+    REDSHIFT_FLOOR,
     TRAINED_SPAN_DAYS,
     TRAINING_ZERO_POINT,
 )
 from seldon_modular_model.inference import ObjectOutputs
 from seldon_modular_model.inference import run as run_batch
 from seldon_modular_model.prepare import (
+    FLUX_FORECAST,
     FluxRequest,
     PreparedObject,
     caveats,
@@ -44,7 +48,6 @@ from seldon_modular_model.prepare import (
 )
 
 DISTRIBUTION = "seldon-modular-model"
-FLUX_FORECAST = "flux_forecast"
 CLASSIFICATION = "classification"
 REDSHIFT = "redshift"
 DEFAULT_GRID = TimeGrid(start_days=0.0, days_past_last=60.0, step_days=1.0)
@@ -63,15 +66,15 @@ _FLUX_DESCRIPTION = (
     "eval_span_beyond_training caveat. " + _CONDITIONING
 )
 _CLASS_DESCRIPTION = (
-    "Probability of each of the checkpoint's 12 transient classes (CART, ILOT, "
-    "KN, PISN, SLSN, SNII, SNIIb, SNIIn, SNIa, SNIax, SNIb/c, TDE), from its "
-    "energy-based classifier. " + _CONDITIONING
+    f"Probability of each of the checkpoint's {len(CLASS_NAMES)} transient "
+    f"classes ({', '.join(CLASS_NAMES)}), from its energy-based classifier. "
+    + _CONDITIONING
 )
 _REDSHIFT_DESCRIPTION = (
     "Redshift from the model's redshift decoder. The uncertainty combines, in "
     "quadrature, the model's approximate latent posterior carried through the "
     "redshift decoder to first order, and the training likelihood floor "
-    "0.05(1+z). The posterior width is weakly calibrated (it was trained with "
+    f"{REDSHIFT_FLOOR:g}(1+z). The posterior width is weakly calibrated (it was trained with "
     "a small evidence-bound weight), so treat the uncertainty as indicative. "
     + _CONDITIONING
 )
@@ -97,7 +100,7 @@ class ModularPackage:
                     OutputKind.FLUX_SERIES,
                     {
                         InputKind.TIMES: DEFAULT_GRID,
-                        InputKind.BANDS: tuple((LSST, b) for b in "ugrizy"),
+                        InputKind.BANDS: tuple((LSST, b) for b in LSST_BANDS),
                     },
                     _FLUX_DESCRIPTION,
                 ),

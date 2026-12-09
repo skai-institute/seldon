@@ -7,6 +7,7 @@ points are checked, so a bad point the package would never use cannot
 refuse the object.
 """
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -124,7 +125,7 @@ def prepare_packet(packet: Packet) -> PreparedObject | Refusal:
             (p.time, p.survey, p.band, p.flux * s, p.flux_err * s, p.detected)
             for p, s in zip(kept, scale, strict=True)
         ]
-    usable = [r for r in rows if all(np.isfinite(v) for v in (r[0], r[3], r[4]))]
+    usable = [r for r in rows if all(math.isfinite(v) for v in (r[0], r[3], r[4]))]
     if not usable:
         return Refusal(
             RefusalCode.NO_USABLE_OBSERVATIONS.value,
@@ -182,7 +183,7 @@ def prepare_flux_request(
             [],
             Refusal(
                 RefusalCode.INCOMPATIBLE_CHECKPOINT.value,
-                "a requested band is not one this package's checkpoint can " "forecast",
+                "a requested band is not one this package's checkpoint can forecast",
                 {"pairs": [list(p) for p in unknown]},
             ),
         )

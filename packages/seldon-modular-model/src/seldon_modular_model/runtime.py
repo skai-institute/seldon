@@ -114,11 +114,8 @@ loaded_model.cache_clear = _cached_model.cache_clear  # type: ignore[attr-define
 
 def _sha256(path: Path) -> str:
     """Return the hex sha256 of a file."""
-    digest = hashlib.sha256()
     with path.open("rb") as handle:
-        for block in iter(lambda: handle.read(1 << 20), b""):
-            digest.update(block)
-    return digest.hexdigest()
+        return hashlib.file_digest(handle, "sha256").hexdigest()
 
 
 def _use_shipped_filter_curves() -> None:

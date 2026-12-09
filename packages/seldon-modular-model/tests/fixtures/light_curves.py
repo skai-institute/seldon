@@ -30,7 +30,6 @@ def _points(survey: str, bands: dict[str, float], start: float, cadence: float):
         while t < start + 80.0:
             flux = _bazin(t, amplitude, rise=4.0, fall=22.0)
             error = 0.05 * amplitude + 2.0
-            # A fixed, bounded perturbation stands in for noise.
             flux += error * math.sin(1.7 * i + k)
             points.append(Point(survey, band, t, flux, error, ZERO_POINT, True))
             t += cadence

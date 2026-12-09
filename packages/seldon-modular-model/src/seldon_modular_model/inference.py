@@ -9,12 +9,16 @@ decoder to first order, so it runs with gradients enabled on its own.
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from seldon_modular_model import runtime
 from seldon_modular_model.bands import CLASS_NAMES, REDSHIFT_FLOOR
 from seldon_modular_model.prepare import FluxRequest, PreparedObject
+
+if TYPE_CHECKING:
+    import torch
 
 
 @dataclass(frozen=True)
@@ -51,8 +55,8 @@ def run(
     """
     import torch
 
-    model = runtime.loaded_model().model
-    band_index = runtime.loaded_model().band_index
+    loaded = runtime.loaded_model()
+    model, band_index = loaded.model, loaded.band_index
     size = len(objects)
     length = max(len(o.times) for o in objects)
 
@@ -76,6 +80,9 @@ def run(
     ]
     points = max((len(r.times) for r in requests if r is not None), default=0)
 
+    # The decoder is not class-conditional, so the class index the forward pass
+    # requires is never used.
+    unused_class_idx = torch.zeros(size, dtype=torch.long)
     with torch.no_grad():
         encoded = model(
             time,
@@ -84,9 +91,7 @@ def run(
             band,
             detected,
             mask=mask,
-            # The decoder is not class-conditional; any valid class index
-            # serves as the placeholder the forward pass requires.
-            class_idx=torch.zeros(size, dtype=torch.long),
+            class_idx=unused_class_idx,
         )
         z_mean, z_sigma = encoded["z_mean"], encoded["z_sigma"]
         probabilities = model.predict_class(encoded["memory"], probs=True).numpy()
@@ -125,7 +130,9 @@ def run(
     return outputs
 
 
-def _redshift(model, z_mean, z_sigma) -> tuple[np.ndarray, np.ndarray]:
+def _redshift(
+    model: Any, z_mean: "torch.Tensor", z_sigma: "torch.Tensor"
+) -> tuple[np.ndarray, np.ndarray]:
     """Return each object's redshift and its one-sigma uncertainty.
 
     The model predicts one redshift per object from its latent mean. Its
