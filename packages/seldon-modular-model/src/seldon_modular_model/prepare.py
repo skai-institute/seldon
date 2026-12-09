@@ -136,8 +136,8 @@ def prepare_packet(packet: Packet) -> PreparedObject | Refusal:
             (p.time, p.survey, p.band, p.flux * s, p.flux_err * s, p.detected)
             for p, s in zip(kept, scale, strict=True)
         ]
-    # The model computes in float32, so a value that overflows float32 is as
-    # unusable as a NaN.
+    # The model was trained in float32, so a value beyond float32's range is
+    # outside anything it saw and as unusable as a NaN.
     usable = [r for r in rows if all(_fits_float32(v) for v in (r[0], r[3], r[4]))]
     if not usable:
         return Refusal(

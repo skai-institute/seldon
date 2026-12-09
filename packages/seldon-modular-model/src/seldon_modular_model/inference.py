@@ -1,7 +1,11 @@
-"""One batched pass of the model over prepared objects, and the three heads.
+"""The model's pass over prepared objects, and the three heads.
 
-Objects are padded to a common length and masked, so each object's outputs
-depend only on its own points. The encoder, classifier, and flux decoder run
+Each object runs on its own, in float64. Batched float32 kernels round
+differently with batch shape and CPU, by more than the contract's 1e-4
+batch-independence tolerance; one object at a time in float64 makes an
+object's outputs independent of its batch and reproducible across machines,
+and bounds peak memory by the largest object rather than the batch. The
+encoder, classifier, and flux decoder run
 without gradients. The redshift head needs one gradient: its uncertainty
 carries the model's approximate latent posterior through the redshift
 decoder to first order, so it runs with gradients enabled on its own.
@@ -43,7 +47,26 @@ class ObjectOutputs:
 def run(
     objects: Sequence[PreparedObject], flux_requests: Sequence[FluxRequest | None]
 ) -> list[ObjectOutputs]:
-    """Run the model once over a batch of prepared objects.
+    """Run the model over prepared objects, one object at a time.
+
+    Args:
+        objects: The prepared objects.
+        flux_requests: Each object's flux request, or None when the flux head
+            was not requested or was refused for it.
+
+    Returns:
+        One set of outputs per object, in order.
+    """
+    return [
+        _run_together([obj], [request])[0]
+        for obj, request in zip(objects, flux_requests, strict=True)
+    ]
+
+
+def _run_together(
+    objects: Sequence[PreparedObject], flux_requests: Sequence[FluxRequest | None]
+) -> list[ObjectOutputs]:
+    """Run the model once over objects padded to a common length.
 
     Args:
         objects: The prepared objects, at least one.
@@ -60,9 +83,9 @@ def run(
     size = len(objects)
     length = max(len(o.times) for o in objects)
 
-    time = torch.zeros(size, length)
-    flux = torch.zeros(size, length)
-    flux_err = torch.zeros(size, length)
+    time = torch.zeros(size, length, dtype=torch.float64)
+    flux = torch.zeros(size, length, dtype=torch.float64)
+    flux_err = torch.zeros(size, length, dtype=torch.float64)
     band = torch.zeros(size, length, dtype=torch.long)
     detected = torch.zeros(size, length, dtype=torch.long)
     mask = torch.zeros(size, length, dtype=torch.bool)
@@ -98,7 +121,7 @@ def run(
 
         flux_pred = flux_err_pred = np.zeros((size, 0))
         if points:
-            eval_time = torch.zeros(size, points)
+            eval_time = torch.zeros(size, points, dtype=torch.float64)
             eval_band = torch.zeros(size, points, dtype=torch.long)
             for row, request in enumerate(requests):
                 if request is not None and len(request.times):

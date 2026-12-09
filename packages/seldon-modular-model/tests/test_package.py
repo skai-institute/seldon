@@ -196,3 +196,25 @@ def test_a_non_finite_model_output_refuses_only_that_object(monkeypatch):
     assert first.outcomes["redshift"].code == RefusalCode.INCOMPATIBLE_CHECKPOINT.value
     assert isinstance(first.outcomes["classification"], Product)
     assert isinstance(second.outcomes["redshift"], Product)
+
+
+def test_batch_composition_does_not_change_outputs_at_all():
+    # The contract allows 1e-4, but float32 batched kernels round differently
+    # per CPU and per batch shape and crossed that bound on CI hardware; the
+    # package must not depend on batch shape at all.
+    golden = packets()
+    alone = {}
+    for packet in golden:
+        alone.update(_by_id(PACKAGE.predict([packet], requests([packet]))))
+    crowd = _neighbours(5) + golden
+    together = _by_id(PACKAGE.predict(crowd, requests(crowd)))
+    for packet in golden:
+        a, b = alone[packet.object_id], together[packet.object_id]
+        np.testing.assert_allclose(
+            b["flux_forecast"].payload["flux"],
+            a["flux_forecast"].payload["flux"],
+            rtol=1e-9,
+        )
+        assert b["redshift"].payload["value"] == pytest.approx(
+            a["redshift"].payload["value"], rel=1e-9
+        )

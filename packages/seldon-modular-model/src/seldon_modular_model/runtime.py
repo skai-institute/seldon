@@ -198,6 +198,8 @@ def load_model(settings: Settings) -> LoadedModel:
             f"{settings.hparams_path}: missing keys {keys.missing_keys}, "
             f"unexpected keys {keys.unexpected_keys}."
         )
+    # Inference runs in float64; see inference.py for why.
+    model.double()
     model.eval()
 
     bandpass = model.embedder.band_embedding.bandpass

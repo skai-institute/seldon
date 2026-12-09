@@ -141,3 +141,23 @@ is written so it can be filed as a seldon-service issue.
 - **Suggested fix:** say in the guide where a model team should state its
   validated ranges (for example in the hand-off note or the head
   description), and show the reference doing it.
+
+## 12. The batch-independence tolerance is tighter than float32 batching
+
+- **Where:** contract section 7; the reference package's batched inference.
+- **Expected:** a package that batches objects through a float32 model meets
+  the 1e-4 batch-independence tolerance.
+- **What happened:** this package first ran each batch through the model in
+  float32. On the developer's machine an object's flux varied by 4e-6 with
+  batch size, but on a GitHub-hosted runner it varied by 1.3e-4, failing the
+  tolerance. The float32 outputs themselves differ from float64 by about
+  1e-4, so float32 rounding alone is the size of the tolerance and moves with
+  CPU model and batch shape. The package now runs each object on its own in
+  float64, which agrees across batch sizes to about 1e-14 and across machines.
+  `seldon-reference-model` batches in float32 and may hit the same limit on
+  other hardware.
+- **Suggested fix:** state in the guide that batch independence must hold on
+  the worker's CPUs, not only where the package was developed, and either
+  run the reference package's conformance check on more than one CPU type or
+  move it to per-object or float64 inference.
+

@@ -108,15 +108,18 @@ refuses to load rather than read other curves.
 Measured with `SELDON_TORCH_THREADS=1`, 400-day light curves of 256 points,
 all three heads, and the default flux grid (2,766 points per object):
 
-| Batch size | Peak RSS |
-|---|---|
-| model loaded, no batch | 0.75 GiB |
-| 1 | 1.3 GiB |
-| 4 | 2.9 GiB |
-| 8 | 5.0 GiB |
+| Batch size | Peak RSS | predict() time |
+|---|---|---|
+| model loaded, no batch | 0.77 GiB | |
+| 1 | 1.9 GiB | 0.5 s |
+| 8 | 1.9 GiB | 3.8 s |
+| 32 | 1.9 GiB | 15.1 s |
 
-About 0.55 GiB per object in the batch, close to `seldon-reference-model`.
-Multiply by `SELDON_FORECASTER_REPLICAS`.
+The package runs each object on its own in float64, so peak memory does not
+grow with `SELDON_WORKER_BATCH_SIZE`, and time grows linearly with it (about
+0.47 s per object at one thread). Batched float32 inference was faster but
+broke the contract's 1e-4 batch-independence tolerance on some CPUs (see the
+friction log). Multiply memory by `SELDON_FORECASTER_REPLICAS`.
 
 ## Verification for this tag
 
