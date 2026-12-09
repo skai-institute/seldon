@@ -1,0 +1,3 @@
+# The repository ignores *.ckpt (training outputs), but this package ships its
+# checkpoint inside the wheel, so it must be tracked.
+!src/seldon_modular_model/checkpoints/*/best.ckpt
