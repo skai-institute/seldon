@@ -1,0 +1,84 @@
+name: seldon-modular-model
+
+# Builds and checks the seldon-modular-model contract package in an
+# environment shaped like the seldon-service worker image: Python 3.13, pip,
+# CPU torch and lightning at the image's exact versions, seldon_core from its
+# immutable public v1.3.0 tag (never this checkout's TAE/, which later syncs
+# change), and the contract's conformance kit at a pinned seldon-service
+# commit.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "packages/seldon-modular-model/**"
+      - ".github/workflows/seldon-modular-model.yaml"
+  push:
+    branches: [main]
+    paths:
+      - "packages/seldon-modular-model/**"
+      - ".github/workflows/seldon-modular-model.yaml"
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  TORCH_VERSION: "2.9.0"
+  LIGHTNING_VERSION: "2.5.2"
+  SELDON_CORE_REF: "v1.3.0"
+  CONTRACT_REF: "d1544a67808a3d231e96a1f2f809f799569600e8"
+  # The worker image sets these; torch reads them before its first import.
+  TORCH_COMPILE_DISABLE: "1"
+  MPLBACKEND: Agg
+  OMP_NUM_THREADS: "1"
+  SELDON_TORCH_THREADS: "1"
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: packages/seldon-modular-model
+
+    steps:
+      - name: Check out
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.13
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install the worker image's runtime
+        run: |
+          python -m pip install --upgrade pip
+          pip install "torch==${TORCH_VERSION}" --index-url https://download.pytorch.org/whl/cpu
+          pip install "lightning==${LIGHTNING_VERSION}" pytest
+          pip install "seldon_core @ git+https://github.com/skai-institute/seldon@${SELDON_CORE_REF}"
+          pip install "seldon-model-contract @ git+https://github.com/scimma/seldon-service@${CONTRACT_REF}#subdirectory=packages/seldon-model-contract"
+
+      - name: Build the wheel from the package directory alone
+        run: |
+          SOURCE_DATE_EPOCH=315532800 pip wheel --no-deps --wheel-dir "${RUNNER_TEMP}/wheels" .
+          pip install "${RUNNER_TEMP}"/wheels/*.whl
+          sha256sum "${RUNNER_TEMP}"/wheels/*.whl
+
+      - name: Load the model with networking blocked
+        run: |
+          python - <<'EOF'
+          import socket
+
+          def refuse(*args, **kwargs):
+              raise OSError("network access attempted during model load")
+
+          socket.socket.connect = refuse
+          socket.create_connection = refuse
+          from seldon_modular_model import runtime
+
+          runtime.loaded_model()
+          print("model loaded offline")
+          EOF
+
+      - name: Run the package tests against the installed wheel
+        run: python -m pytest -v tests
+
+      - name: Run the contract conformance kit
+        run: python -m seldon_model_contract.conformance seldon-modular --max-batch 32

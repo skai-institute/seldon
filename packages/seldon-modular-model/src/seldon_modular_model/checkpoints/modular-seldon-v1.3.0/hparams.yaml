@@ -1,0 +1,519 @@
+band_names:
+- u
+- g
+- r
+- i
+- z
+- 'y'
+- lsstu
+- lsstg
+- lsstr
+- lssti
+- lsstz
+- lssty
+- ztfg
+- ztfr
+- ztfi
+- ps1::g
+- ps1::r
+- ps1::i
+- ps1::z
+- ps1::y
+- desu
+- desg
+- desr
+- desi
+- desz
+- desy
+- f062
+- f087
+- f106
+- f129
+- f146
+- f158
+- f184
+- f213
+dataset:
+  name: FlexibleLightCurveDataLoader
+  config:
+    lightcurve_path:
+    - /projects/ncsa/caps/skai/data/ELAsTiCC/complete.parquet
+    - /projects/ncsa/caps/skai/data/roman.parquet
+    - /projects/ncsa/caps/skai/data/sassafrass_phot_seldon.parquet
+    fine_tune_data: null
+    zero_point_flux: 1.0
+    class_mapping:
+      snia-cosmo-norm: SNIa
+      snia: SNIa
+      snia-cosmo-91t: SNIa
+      snia-pec-03fg: SNIa
+      snia-cosmo-norm/99aa: SNIa
+      snia-cosmo-norm/04gs: SNIa
+      snia-pec-91bg: SNIa
+      snia-cosmo-99aa/91t: SNIa
+      snia-cosmo-99aa: SNIa
+      snia-pec-02es: SNIa
+      snia-pec-iax: SNIax
+      snia-pec-csm: SNIa
+      snia-pec-00cx: SNIa
+      snia-pec-19yvq: SNIa
+      snia-91bg/86G: SNIa
+      snia-pec-18byg: SNIa
+      SNIa: SNIa
+      SN Ibn: SNIb/c
+      SN Ic: SNIb/c
+      NA: Unknown_
+      SN Ia-norm: SNIa
+      SN Ia-91T-like: SNIa
+      SN II: SNII
+      TDE: TDE
+      SN IIb: SNIIb
+      SN IIn: SNIIn
+      SN Ia-CSM: SNIa
+      SN Ia-SC: SNIa
+      SN: Unknown
+      LBV: LBV
+      SN Ib: SNIb/c
+      Other: Unknown_
+      SN Ic-BL: SNIb/c
+      LRN: LRN
+      SN Iax: SNIax
+      SN Ia-91bg-like: SNIa
+      SLSN-II: SLSN
+      SLSN-I: SLSN
+      SN Ib-pec: SNIb/c
+      Unknown: Unknown
+      CCSN: CCSN
+      SNIa-91bg: SNIa
+      SNIax: SNIax
+      ILOT: ILOT
+      KN: KN
+      PISN: PISN
+      AGN: AGN
+      Fixedmag: Unknown_
+      SNII-NMF: SNII
+      SNIc-Templates: SNIb/c
+      CART: CART
+      EB: EB
+      SNIc+HostXT_V19: SNIb/c
+      d-Sct: Delta Scuti
+      SNIb-Templates: SNIb/c
+      SNIIb+HostXT_V19: SNIIb
+      SNIcBL+HostXT_V19: SNIb/c
+      CLAGN: AGN
+      Cepheid: Cepheid
+      SLSN-I+host: SLSN
+      SNIIn-MOSFIT: SNIIn
+      SNII+HostXT_V19: SNII
+      SLSN-I_no_host: SLSN
+      SNII-Templates: SNII
+      SNIa-SALT3: SNIa
+      KN_K17: KN
+      SNIIn+HostXT_V19: SNIIn
+      dwarf-nova: Dwarf Novae
+      uLens-Binary: uLens
+      RRL: RR Lyrae
+      Mdwarf-flare: M-dwarf Flare
+      KN_B19: KN
+      uLens-Single-GenLens: uLens
+      SNIb+HostXT_V19: SNIb/c
+      uLens-Single_PyLIMA: uLens
+      SNIb/c: SNIb/c
+      SNII: SNII
+      SLSN: SLSN
+      Delta Scuti: Delta Scuti
+      SNIIb: SNIIb
+      SNIIn: SNIIn
+      Dwarf Novae: Dwarf Novae
+      uLens: uLens
+      RR Lyrae: RR Lyrae
+      M-dwarf Flare: M-dwarf Flare
+      SN Ia: SNIa
+      SN Icn: SNIb/c
+      unknown: Unknown_
+      SN I: Unknown
+    class_filter:
+    - SNIa
+    - SNII
+    - SNIIb
+    - SNIIn
+    - SNIb/c
+    - SNIax
+    - SLSN
+    - KN
+    - ILOT
+    - PISN
+    - CART
+    - TDE
+    flux_normalization: null
+    time_normalization: std
+    min_points: 8
+    max_points: 256
+    max_length: 384
+    aggression: 0.9
+    augmentations:
+    - FullSample
+    - CutOffSample
+    - BandSample
+    - BandSample
+    - BandSample
+    - BandSample
+    - CutOnSample
+    - SparseSample
+    - RandomErase
+    - RandomErase
+    - RandomErase
+    - RandomErase
+    - NonDetectionDropoutSample
+    batch_size: 256
+    num_workers: 24
+    mode: parquet
+    t_max: 1.0
+    resample: true
+    random_rescale: true
+    log_flux: false
+    include_non_detections: true
+    include_meta_data: true
+    t_offset: 0.0
+    group_classes: true
+    zero_non_detections: false
+    pin_memory: true
+    force_zero_non_detections: false
+    balance_class_samples: true
+    num_views: 1
+    band_index_map:
+      name: BandIndexMap
+      config:
+        mode: sncosmo
+        legacy_names: true
+        bands:
+        - u
+        - g
+        - r
+        - i
+        - z
+        - 'y'
+        - lsstu
+        - lsstg
+        - lsstr
+        - lssti
+        - lsstz
+        - lssty
+        - ztfg
+        - ztfr
+        - ztfi
+        - ps1::g
+        - ps1::r
+        - ps1::i
+        - ps1::z
+        - ps1::y
+        - desu
+        - desg
+        - desr
+        - desi
+        - desz
+        - desy
+        - f062
+        - f087
+        - f106
+        - f129
+        - f146
+        - f158
+        - f184
+        - f213
+    flux_stats:
+      min: -467.60406494140625
+      max: 238886.28125
+      mean: 54.284732818603516
+      std: 502.661865234375
+      t_max: 1.0
+    band_weights:
+      0: .inf
+      1: .inf
+      2: .inf
+      3: .inf
+      4: .inf
+      5: .inf
+      6: 5.370804710022031
+      7: 3.974892600656922
+      8: 2.7125572685303094
+      9: 2.7269876985046175
+      10: .inf
+      11: 9.142232717339628
+      12: 10.044073877727529
+      13: .inf
+      14: 1.0777462055829512
+      15: 0.41101761858899377
+      16: 0.4262017854439509
+      17: 1.5141069888596714
+      18: 0.46725432102206627
+      19: 0.473899348399798
+    class_map:
+      CART: 0
+      ILOT: 1
+      KN: 2
+      PISN: 3
+      SLSN: 4
+      SNII: 5
+      SNIIb: 6
+      SNIIn: 7
+      SNIa: 8
+      SNIax: 9
+      SNIb/c: 10
+      TDE: 11
+      Unknown: -1
+global_params:
+  hidden_size: 256
+  latent_dim: 6
+  dropout: 0.01
+  sed_size: 2048
+  ode_size: 256
+  activation: GELU
+  num_basis: 4
+model_params:
+  name: ModularSELDONModel
+  config:
+    init: true
+    variational: true
+    num_classes: 12
+    from_memory: true
+    class_embedding:
+      name: Embedding
+      config:
+        num_embeddings: 12
+        embedding_dim: 32
+    embedder:
+      name: ModularSELDONLightCurveEmbedding
+      config:
+        output_dim: 256
+        mode: cat
+        flux_embedding:
+          name: Identity
+          config: {}
+        flux_error_embedding:
+          name: Identity
+          config: {}
+        time_embedding:
+          name: Identity
+          config: {}
+        meta_data_embedding: null
+        band_embedding:
+          name: AttentiveBandPassEmbedding
+          config:
+            bandpass:
+              name: BandIndexMap
+              config:
+                mode: sncosmo
+                legacy_names: true
+                bands:
+                - u
+                - g
+                - r
+                - i
+                - z
+                - 'y'
+                - lsstu
+                - lsstg
+                - lsstr
+                - lssti
+                - lsstz
+                - lssty
+                - ztfg
+                - ztfr
+                - ztfi
+                - ps1::g
+                - ps1::r
+                - ps1::i
+                - ps1::z
+                - ps1::y
+                - desu
+                - desg
+                - desr
+                - desi
+                - desz
+                - desy
+                - f062
+                - f087
+                - f106
+                - f129
+                - f146
+                - f158
+                - f184
+                - f213
+            output_dim: 32
+            dropout: 0.01
+            max_norm: false
+            embedding_dim: 2048
+            embed_dim: 256
+            num_heads: 8
+            lambda_min: 0.01
+            lambda_max: 100.0
+            optimize_memory: true
+            activation: GELU
+        aggregator_module:
+          name: StringMLP
+          config:
+            code: l35:256
+            activation: GELU
+    encoder:
+      name: SELDONEncoder
+      config:
+        rnn:
+          name: RopeSetTransformer
+          config:
+            d_model: 256
+            dim_feedforward: 512
+            num_layers: 6
+            num_heads: 8
+            dropout: 0.01
+    energy_model:
+      name: EnergyBasedModel
+      config:
+        model:
+          name: ResidualNetwork
+          config:
+            n_features: 288
+            n_output: 1
+            n_hidden: 256
+            n_layers: 2
+            activation: GELU
+            dropout: 0.01
+            norm: true
+        sampler:
+          name: MarginalizedCategoricalLangevinSampler
+          config:
+            prior: null
+            model: null
+            latent_dim: 256
+            num_classes: 12
+            sample_size: 256
+    distribution_model:
+      name: NormalDistributionModel
+      config:
+        input_dim: 256
+        output_dim: 6
+        epsilon: 1.0e-06
+    uq_net:
+      name: ResidualNetwork
+      config:
+        n_features: 40
+        n_output: 1
+        n_hidden: 256
+        n_layers: 2
+        activation: GELU
+        dropout: 0.01
+        norm: true
+    preprocessor:
+      name: DefaultSELDONPreprocessor
+      config:
+        zero_point: 10.0
+        time_scale: 365.25
+    decoder:
+      name: ModularSpectrumDecoder
+      config:
+        time_decoder:
+          name: SpectrumBasisTimeComponentDecoder
+          config:
+            concatenate_coordinates: false
+            add_coordinates: true
+            positional_encoding:
+              name: PositionalEncoding1D
+              config:
+                d_model: 6
+                temperature: 10000.0
+                dropout: 0.01
+            compute_log: true
+            model:
+              name: StringMLP
+              config:
+                code: l6:256alal:4
+                activation: GELU
+        wavelength_decoder:
+          name: SpectrumBasisWavelengthComponentDecoder
+          config:
+            concatenate_coordinates: false
+            add_coordinates: true
+            positional_encoding:
+              name: PositionalEncoding1D
+              config:
+                d_model: 6
+                temperature: 10000.0
+                dropout: 0.01
+            compute_log: true
+            model:
+              name: StringMLP
+              config:
+                code: l6:256alal:4
+                activation: GELU
+        redshift_decoder:
+          name: StringMLP
+          config:
+            code: l6:256al256:1
+            activation: GELU
+        amplitude_decoder:
+          name: StringMLP
+          config:
+            code: l6:256al256:1
+            activation: GELU
+        offset_decoder:
+          name: StringMLP
+          config:
+            code: l6:256al256:1
+            activation: GELU
+exp_params:
+  name: ModularSELDONExperiment
+  config:
+    reconstruction_weight: 1.0
+    elbo_weight: 0.005
+    energy_weight: 0.005
+    lejepa_weight: 0.0
+    i2sb_weight: 0.0
+    redshift_weight: 1.0
+    energy_norm: 0.1
+    weight_bands: false
+    weight_classes: false
+    weight_by_batch: false
+    temperature: 1.0
+    step_size: 0.01
+    num_steps: 60
+    freeze_layers: null
+    preprocess_reconstruction_loss: false
+    params:
+      optimizer:
+        name: LinearWarmupOptimizer
+        config:
+          optimizer: Adam
+          optimizer_kwargs:
+            lr: 0.001
+            betas:
+            - 0.9
+            - 0.999
+            weight_decay: 1.0e-05
+            decoupled_weight_decay: true
+          num_warmup_steps: 10000
+          scheduler:
+            name: CosineAnnealingScheduler
+            config:
+              T_max: 600000
+              eta_min: 0.0
+trainer_params:
+  max_epochs: -1
+  max_steps: 610000
+  accelerator: auto
+  devices: 1
+  gradient_clip_val: 1.0
+  gradient_clip_algorithm: norm
+  accumulate_grad_batches: 1
+  num_nodes: 1
+  strategy: auto
+  log_every_n_steps: 25
+  overfit_batches: 0
+  check_val_every_n_epoch: 1
+  detect_anomaly: false
+  precision: 32
+  deterministic: true
+  benchmark: false
+logging_params:
+  manual_seed: 42
+  save_dir: /projects/ncsa/caps/skai/software/Transient-Foundation-Model/logs/
+  name: ModularSELDON_l6_b256_e256_o256_d256_elasticc

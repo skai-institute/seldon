@@ -42,6 +42,11 @@ PUBLIC_OWNED = (
     "RELEASING.md",
     "tools/tfm_sync/",
     "tests/test_tfm_sync.py",
+    "packages/seldon-modular-model/",
+    ".github/workflows/seldon-modular-model.yaml",
+    "docs/plans/",
+    "docs/grounding/",
+    "docs/contract-package/",
 )
 
 # Paths never imported from TFM history, at any sync; entries ending in "/"
