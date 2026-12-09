@@ -13,8 +13,11 @@ What the tool guarantees:
 - Commits already public are never rewritten; the state file
   `tools/tfm_sync/state.json` maps each TFM commit to its public commit.
 - Public-owned files (`README.md`, `LICENSE`, `SELDONI.pdf`, `SELDON.png`,
-  `RELEASING.md`, `tools/tfm_sync/`, `tests/test_tfm_sync.py`) always come from
-  the public side. On every other path, TFM wins.
+  `RELEASING.md`, `tools/tfm_sync/`, `tests/test_tfm_sync.py`) and the
+  `seldon-modular-model` package (`packages/seldon-modular-model/` and
+  `.github/workflows/seldon-modular-model.yaml`), plus the public documents under
+  `docs/plans/`, `docs/grounding/` and `docs/contract-package/`, always come
+  from the public side. On every other path, TFM wins.
 - Rewriting happens in a throwaway repository, so filtered-out private objects
   never enter your public checkout.
 - Before the sync branch is created, everything it adds (file contents, path
