@@ -69,7 +69,7 @@ TRAINING_ZERO_POINT = 27.5
 flux this package returns."""
 
 MIN_POINTS = 8
-"""Fewest points a training light curve had."""
+"""Fewest detections a training light curve had."""
 
 MAX_POINTS = 256
 """Most points the model was ever conditioned on during training."""

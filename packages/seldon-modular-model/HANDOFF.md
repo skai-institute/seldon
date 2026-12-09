@@ -50,13 +50,17 @@ them.
 - `unknown_band`: no point is in an accepted pair.
 - `missing_zero_point`: a point in an accepted pair has no zero point.
   Points in unaccepted pairs are set aside first and never cause it.
-- `no_usable_observations`: every accepted point has a non-finite value.
+- `no_usable_observations`: every accepted point has a value that is
+  non-finite or too large for the model's float32 arithmetic.
 - `incompatible_checkpoint`: a flux request names a pair the package does not
-  accept. Only `flux_forecast` is refused; the other heads still answer.
+  accept (only `flux_forecast` is refused; the other heads still answer), or
+  the model produced a non-finite value for one head of one object (only that
+  object's head is refused).
 - `untrained_band`: DES, PS1, ZTF, and Roman `F146` and `F213` had no
   training data. A ZTF-only object is served, with this caveat on every head.
   `flux_forecast` also counts requested bands.
-- `sparse_light_curve`: fewer than 8 usable points (the training minimum).
+- `sparse_light_curve`: fewer than 8 usable detections (the training
+  minimum; non-detections do not count toward it).
 - `eval_span_beyond_training`: a requested flux time is more than 1104 days
   after the first kept point, the longest ELAsTiCC training light curve.
 - `excluded_points`: points from unaccepted pairs were left out.
@@ -131,6 +135,9 @@ Multiply by `SELDON_FORECASTER_REPLICAS`.
 - The redshift uncertainty is the training floor 0.05(1+z) plus the model's
   latent posterior carried through the redshift decoder. The posterior is
   narrow, so the floor dominates; treat the uncertainty as indicative.
+- Redshift is `softplus(...) - ln 2` in the model, so it can come out
+  slightly negative. That was seen only for fluxes far above the training
+  range (around 1e30 at zero point 27.5); the package does not caveat it.
 - Whether the shipped filter curves are byte-identical to those used in
   training cannot be checked: the checkpoint stores none and the training
   sncosmo version is not recorded.

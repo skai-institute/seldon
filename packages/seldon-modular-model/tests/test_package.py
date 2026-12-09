@@ -163,3 +163,36 @@ def test_an_unaccepted_requested_band_refuses_only_the_flux_head():
         == RefusalCode.INCOMPATIBLE_CHECKPOINT.value
     )
     assert isinstance(result.outcomes["classification"], Product)
+
+
+def test_an_object_too_bright_for_the_model_is_refused_alone():
+    huge = Packet(
+        "huge",
+        tuple(
+            Point("lsst", "g", 61000.0 + i, 1e39, 1.0, 27.5, True) for i in range(10)
+        ),
+    )
+    batch = [huge] + packets()[:1]
+    results = PACKAGE.predict(batch, requests(batch))
+    assert (
+        results[0].outcomes["redshift"].code == RefusalCode.NO_USABLE_OBSERVATIONS.value
+    )
+    assert isinstance(results[1].outcomes["redshift"], Product)
+
+
+def test_a_non_finite_model_output_refuses_only_that_object(monkeypatch):
+    from seldon_modular_model import package
+
+    real = package.run_batch
+
+    def poisoned(objects, flux_requests):
+        outputs = real(objects, flux_requests)
+        outputs[0] = dataclasses.replace(outputs[0], redshift=float("nan"))
+        return outputs
+
+    monkeypatch.setattr(package, "run_batch", poisoned)
+    batch = packets()[:2]
+    first, second = PACKAGE.predict(batch, requests(batch))
+    assert first.outcomes["redshift"].code == RefusalCode.INCOMPATIBLE_CHECKPOINT.value
+    assert isinstance(first.outcomes["classification"], Product)
+    assert isinstance(second.outcomes["redshift"], Product)

@@ -9,6 +9,8 @@ one object becomes that object's refusal; the latent never leaves the package.
 from collections.abc import Sequence
 from importlib import metadata
 
+import numpy as np
+
 from seldon_model_contract import (
     CONTRACT_VERSION,
     Declaration,
@@ -55,7 +57,7 @@ DEFAULT_GRID = TimeGrid(start_days=0.0, days_past_last=60.0, step_days=1.0)
 _CONDITIONING = (
     f"Conditions on at most {MAX_POINTS} points, the most it was trained on; a "
     f"longer light curve is cut to {MAX_POINTS} evenly spaced points in time "
-    f"order. Fewer than {MIN_POINTS} usable points draws a sparse_light_curve "
+    f"order. Fewer than {MIN_POINTS} detections draws a sparse_light_curve "
     "caveat."
 )
 _FLUX_DESCRIPTION = (
@@ -178,6 +180,12 @@ def _outcome(
     Returns:
         The product, or the refusal that applies to this head alone.
     """
+    if not _finite(head, out, flux):
+        return Refusal(
+            RefusalCode.INCOMPATIBLE_CHECKPOINT.value,
+            "the model produced a non-finite value for this object",
+            {},
+        )
     if head == CLASSIFICATION:
         return Product(
             OutputKind.CLASS_PROBABILITIES,
@@ -209,3 +217,25 @@ def _outcome(
         f"this package has no head named {head!r}",
         {},
     )
+
+
+def _finite(head: str, out: ObjectOutputs, flux: FluxRequest | None) -> bool:
+    """Say whether every value one head would return for an object is finite.
+
+    Args:
+        head: The requested head.
+        out: The model's outputs for the object.
+        flux: The object's flux request, when the flux head was requested.
+
+    Returns:
+        False when the head's product would carry a NaN or infinity.
+    """
+    if head == CLASSIFICATION:
+        values = list(out.class_probabilities.values())
+    elif head == REDSHIFT:
+        values = [out.redshift, out.redshift_uncertainty]
+    elif head == FLUX_FORECAST and flux is not None and flux.refusal is None:
+        values = [*out.flux, *out.flux_err]
+    else:
+        return True
+    return bool(np.all(np.isfinite(values)))

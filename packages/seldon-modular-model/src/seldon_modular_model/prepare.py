@@ -48,6 +48,8 @@ class PreparedObject:
         bands: The checkpoint's band name for each point.
         t0: MJD of the first kept point.
         n_usable: Usable points before any cut to the training maximum.
+        n_detected: Usable detections before that cut; training required at
+            least ``MIN_POINTS`` of them.
         observed_untrained: Untrained pairs among the kept points, sorted.
         excluded: Points left out, counted per unaccepted pair.
     """
@@ -60,6 +62,7 @@ class PreparedObject:
     bands: tuple[str, ...]
     t0: float
     n_usable: int
+    n_detected: int
     observed_untrained: tuple[Pair, ...]
     excluded: dict[Pair, int] = field(default_factory=dict)
 
@@ -87,6 +90,14 @@ class FluxRequest:
 def _sorted_pairs(pairs: Iterable[Pair]) -> list[list[str]]:
     """Return pairs as sorted ``[survey, band]`` lists."""
     return sorted([list(p) for p in pairs])
+
+
+_FLOAT32_MAX = float(np.finfo(np.float32).max)
+
+
+def _fits_float32(value: float) -> bool:
+    """Say whether a value is finite and stays finite in float32."""
+    return math.isfinite(value) and abs(value) <= _FLOAT32_MAX
 
 
 def prepare_packet(packet: Packet) -> PreparedObject | Refusal:
@@ -125,12 +136,14 @@ def prepare_packet(packet: Packet) -> PreparedObject | Refusal:
             (p.time, p.survey, p.band, p.flux * s, p.flux_err * s, p.detected)
             for p, s in zip(kept, scale, strict=True)
         ]
-    usable = [r for r in rows if all(math.isfinite(v) for v in (r[0], r[3], r[4]))]
+    # The model computes in float32, so a value that overflows float32 is as
+    # unusable as a NaN.
+    usable = [r for r in rows if all(_fits_float32(v) for v in (r[0], r[3], r[4]))]
     if not usable:
         return Refusal(
             RefusalCode.NO_USABLE_OBSERVATIONS.value,
-            "every point in an accepted band has a non-finite time, flux, "
-            "uncertainty, or zero point",
+            "every point in an accepted band has a time, flux, uncertainty, or "
+            "zero point that is non-finite or too large for the model",
             {},
         )
 
@@ -138,6 +151,7 @@ def prepare_packet(packet: Packet) -> PreparedObject | Refusal:
     # never on the order they arrived in.
     usable.sort(key=lambda r: (r[0], r[1], r[2], r[3], r[4], r[5]))
     n_usable = len(usable)
+    n_detected = sum(1 for r in usable if r[5])
     if n_usable > MAX_POINTS:
         index = np.round(np.linspace(0, n_usable - 1, MAX_POINTS)).astype(int)
         usable = [usable[i] for i in index]
@@ -154,6 +168,7 @@ def prepare_packet(packet: Packet) -> PreparedObject | Refusal:
         bands=tuple(CHECKPOINT_BAND[(r[1], r[2])] for r in usable),
         t0=t0,
         n_usable=n_usable,
+        n_detected=n_detected,
         observed_untrained=tuple(sorted(observed & UNTRAINED)),
         excluded=excluded,
     )
@@ -213,11 +228,11 @@ def caveats(
         The caveats, in a fixed order.
     """
     found = []
-    if obj.n_usable < MIN_POINTS:
+    if obj.n_detected < MIN_POINTS:
         found.append(
             Caveat(
                 CaveatCode.SPARSE_LIGHT_CURVE.value,
-                {"n_observations": obj.n_usable, "min_points": MIN_POINTS},
+                {"n_observations": obj.n_detected, "min_points": MIN_POINTS},
             )
         )
     untrained = set(obj.observed_untrained)

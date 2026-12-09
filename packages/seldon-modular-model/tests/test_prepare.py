@@ -185,3 +185,23 @@ def test_every_code_is_in_the_contract_vocabulary():
     )
     for caveat in caveats(obj, "flux_forecast", request):
         assert caveat.is_known
+
+
+def test_points_too_large_for_the_model_are_unusable():
+    points = [Point("lsst", "g", 61000.0 + i, 1e39, 1.0, 27.5, True) for i in range(9)]
+    refusal = prepare_packet(_packet(points))
+    assert isinstance(refusal, Refusal)
+    assert refusal.code == RefusalCode.NO_USABLE_OBSERVATIONS.value
+
+
+def test_sparse_counts_detections_not_all_points():
+    points = _points("lsst", "g", 2) + [
+        Point("lsst", "r", 61010.0 + i, 0.0, 5.0, 27.5, False) for i in range(10)
+    ]
+    obj = prepare_packet(_packet(points))
+    found = [
+        c
+        for c in caveats(obj, "classification")
+        if c.code == CaveatCode.SPARSE_LIGHT_CURVE.value
+    ]
+    assert found[0].to_dict()["detail"] == {"n_observations": 2, "min_points": 8}
