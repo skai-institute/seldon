@@ -73,3 +73,48 @@ def requests(objects: list[Packet]) -> list[HeadRequest]:
         HeadRequest("classification", {p.object_id: {} for p in objects}),
         HeadRequest("redshift", {p.object_id: {} for p in objects}),
     ]
+
+
+def record() -> None:
+    """Run the three packets in one batch and write ``reference_outputs.py``.
+
+    Run it from the package directory, against the installed package:
+    ``python -c "from tests.fixtures.light_curves import record; record()"``.
+    Never re-record to make a failing test pass: a changed output is a new
+    package version.
+    """
+    import os
+    import pprint
+    from importlib import metadata
+    from pathlib import Path
+
+    import torch
+
+    from seldon_modular_model.package import ModularPackage
+
+    objects = packets()
+    results = ModularPackage().predict(objects, requests(objects))
+    outputs = {}
+    for result in results:
+        flux = result.outcomes["flux_forecast"].payload
+        outputs[result.object_id] = {
+            "flux": list(flux["flux"]),
+            "flux_err": list(flux["flux_err"]),
+            "class_probabilities": dict(
+                result.outcomes["classification"].payload["probabilities"]
+            ),
+            "redshift": result.outcomes["redshift"].payload["value"],
+            "redshift_uncertainty": result.outcomes["redshift"].payload["uncertainty"],
+        }
+    recorded_with = {
+        "seldon_core": metadata.version("seldon_core"),
+        "sncosmo": metadata.version("sncosmo"),
+        "torch": torch.__version__,
+        "torch_threads": int(os.environ.get("SELDON_TORCH_THREADS") or 1),
+    }
+    text = (
+        '"""Recorded outputs for the fixed light curves; written by record()."""\n\n'
+        f"RECORDED_WITH = {pprint.pformat(recorded_with, sort_dicts=True)}\n\n"
+        f"REFERENCE_OUTPUTS = {pprint.pformat(outputs, sort_dicts=True)}\n"
+    )
+    Path(__file__).with_name("reference_outputs.py").write_text(text)
