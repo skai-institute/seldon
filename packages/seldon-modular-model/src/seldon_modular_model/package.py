@@ -16,8 +16,12 @@ from seldon_model_contract import (
     HeadRequest,
     InputKind,
     ObjectResult,
+    Outcome,
     OutputKind,
     Packet,
+    Product,
+    Refusal,
+    RefusalCode,
     TimeGrid,
 )
 
@@ -28,6 +32,15 @@ from seldon_modular_model.bands import (
     MIN_POINTS,
     TRAINED_SPAN_DAYS,
     TRAINING_ZERO_POINT,
+)
+from seldon_modular_model.inference import ObjectOutputs
+from seldon_modular_model.inference import run as run_batch
+from seldon_modular_model.prepare import (
+    FluxRequest,
+    PreparedObject,
+    caveats,
+    prepare_flux_request,
+    prepare_packet,
 )
 
 DISTRIBUTION = "seldon-modular-model"
@@ -112,4 +125,84 @@ class ModularPackage:
             One result per packet, in packet order, with one outcome per
             requested head.
         """
-        raise NotImplementedError
+        prepared = [prepare_packet(packet) for packet in packets]
+        flux_head = next((r for r in requests if r.head == FLUX_FORECAST), None)
+        servable = [obj for obj in prepared if isinstance(obj, PreparedObject)]
+        flux_requests = {
+            obj.object_id: prepare_flux_request(
+                obj, flux_head.for_object(obj.object_id)
+            )
+            for obj in servable
+            if flux_head is not None
+        }
+        outputs = {}
+        if servable:
+            ran = run_batch(
+                servable, [flux_requests.get(obj.object_id) for obj in servable]
+            )
+            outputs = {
+                obj.object_id: out for obj, out in zip(servable, ran, strict=True)
+            }
+
+        results = []
+        for packet, obj in zip(packets, prepared, strict=True):
+            outcomes: dict[str, Outcome] = {}
+            for request in requests:
+                if isinstance(obj, Refusal):
+                    outcomes[request.head] = obj
+                else:
+                    outcomes[request.head] = _outcome(
+                        request.head,
+                        obj,
+                        outputs[obj.object_id],
+                        flux_requests.get(obj.object_id),
+                    )
+            results.append(ObjectResult(packet.object_id, outcomes))
+        return results
+
+
+def _outcome(
+    head: str, obj: PreparedObject, out: ObjectOutputs, flux: FluxRequest | None
+) -> Outcome:
+    """Return one head's outcome for one served object.
+
+    Args:
+        head: The requested head.
+        obj: The prepared object.
+        out: The model's outputs for the object.
+        flux: The object's flux request, when the flux head was requested.
+
+    Returns:
+        The product, or the refusal that applies to this head alone.
+    """
+    if head == CLASSIFICATION:
+        return Product(
+            OutputKind.CLASS_PROBABILITIES,
+            {"probabilities": dict(out.class_probabilities)},
+            caveats(obj, head),
+        )
+    if head == REDSHIFT:
+        return Product(
+            OutputKind.SCALAR,
+            {"value": out.redshift, "uncertainty": out.redshift_uncertainty},
+            caveats(obj, head),
+        )
+    if head == FLUX_FORECAST and flux is not None:
+        if flux.refusal is not None:
+            return flux.refusal
+        return Product(
+            OutputKind.FLUX_SERIES,
+            {
+                "times": list(flux.mjd),
+                "bands": [list(p) for p in flux.pairs],
+                "flux": [float(f) for f in out.flux],
+                "flux_err": [float(f) for f in out.flux_err],
+                "zero_point": TRAINING_ZERO_POINT,
+            },
+            caveats(obj, head, flux),
+        )
+    return Refusal(
+        RefusalCode.INCOMPATIBLE_CHECKPOINT.value,
+        f"this package has no head named {head!r}",
+        {},
+    )

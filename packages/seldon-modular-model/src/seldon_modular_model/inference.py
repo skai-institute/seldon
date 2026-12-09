@@ -1,0 +1,155 @@
+"""One batched pass of the model over prepared objects, and the three heads.
+
+Objects are padded to a common length and masked, so each object's outputs
+depend only on its own points. The encoder, classifier, and flux decoder run
+without gradients. The redshift head needs one gradient: its uncertainty
+carries the model's approximate latent posterior through the redshift
+decoder to first order, so it runs with gradients enabled on its own.
+"""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+
+import numpy as np
+
+from seldon_modular_model import runtime
+from seldon_modular_model.bands import CLASS_NAMES, REDSHIFT_FLOOR
+from seldon_modular_model.prepare import FluxRequest, PreparedObject
+
+
+@dataclass(frozen=True)
+class ObjectOutputs:
+    """The three heads' raw outputs for one object.
+
+    Attributes:
+        class_probabilities: Class name to probability.
+        redshift: The redshift estimate.
+        redshift_uncertainty: Its one-sigma uncertainty.
+        flux: Flux at each requested point, at the training zero point.
+        flux_err: Flux uncertainty at each requested point.
+    """
+
+    class_probabilities: dict[str, float]
+    redshift: float
+    redshift_uncertainty: float
+    flux: np.ndarray
+    flux_err: np.ndarray
+
+
+def run(
+    objects: Sequence[PreparedObject], flux_requests: Sequence[FluxRequest | None]
+) -> list[ObjectOutputs]:
+    """Run the model once over a batch of prepared objects.
+
+    Args:
+        objects: The prepared objects, at least one.
+        flux_requests: Each object's flux request, or None when the flux head
+            was not requested or was refused for it.
+
+    Returns:
+        One set of outputs per object, in order.
+    """
+    import torch
+
+    model = runtime.loaded_model().model
+    band_index = runtime.loaded_model().band_index
+    size = len(objects)
+    length = max(len(o.times) for o in objects)
+
+    time = torch.zeros(size, length)
+    flux = torch.zeros(size, length)
+    flux_err = torch.zeros(size, length)
+    band = torch.zeros(size, length, dtype=torch.long)
+    detected = torch.zeros(size, length, dtype=torch.long)
+    mask = torch.zeros(size, length, dtype=torch.bool)
+    for row, obj in enumerate(objects):
+        n = len(obj.times)
+        time[row, :n] = torch.from_numpy(obj.times)
+        flux[row, :n] = torch.from_numpy(obj.flux)
+        flux_err[row, :n] = torch.from_numpy(obj.flux_err)
+        band[row, :n] = torch.tensor([band_index[b] for b in obj.bands])
+        detected[row, :n] = torch.from_numpy(obj.detected.astype(np.int64))
+        mask[row, :n] = True
+
+    requests = [
+        r if r is not None and r.refusal is None else None for r in flux_requests
+    ]
+    points = max((len(r.times) for r in requests if r is not None), default=0)
+
+    with torch.no_grad():
+        encoded = model(
+            time,
+            flux,
+            flux_err,
+            band,
+            detected,
+            mask=mask,
+            # The decoder is not class-conditional; any valid class index
+            # serves as the placeholder the forward pass requires.
+            class_idx=torch.zeros(size, dtype=torch.long),
+        )
+        z_mean, z_sigma = encoded["z_mean"], encoded["z_sigma"]
+        probabilities = model.predict_class(encoded["memory"], probs=True).numpy()
+
+        flux_pred = flux_err_pred = np.zeros((size, 0))
+        if points:
+            eval_time = torch.zeros(size, points)
+            eval_band = torch.zeros(size, points, dtype=torch.long)
+            for row, request in enumerate(requests):
+                if request is not None and len(request.times):
+                    n = len(request.times)
+                    eval_time[row, :n] = torch.from_numpy(request.times)
+                    eval_band[row, :n] = torch.tensor(
+                        [band_index[b] for b in request.bands]
+                    )
+            decoded_flux, decoded_err, _ = model.decode(z_mean, eval_time, eval_band)
+            flux_pred, flux_err_pred = decoded_flux.numpy(), decoded_err.numpy()
+
+    redshift, uncertainty = _redshift(model, z_mean, z_sigma)
+
+    outputs = []
+    for row, request in enumerate(requests):
+        n = len(request.times) if request is not None else 0
+        outputs.append(
+            ObjectOutputs(
+                class_probabilities={
+                    name: float(p)
+                    for name, p in zip(CLASS_NAMES, probabilities[row], strict=True)
+                },
+                redshift=float(redshift[row]),
+                redshift_uncertainty=float(uncertainty[row]),
+                flux=flux_pred[row, :n].astype(np.float64),
+                flux_err=flux_err_pred[row, :n].astype(np.float64),
+            )
+        )
+    return outputs
+
+
+def _redshift(model, z_mean, z_sigma) -> tuple[np.ndarray, np.ndarray]:
+    """Return each object's redshift and its one-sigma uncertainty.
+
+    The model predicts one redshift per object from its latent mean. Its
+    approximate posterior gives the latent a width; to first order that
+    width moves the redshift by the decoder's gradient times the width. The
+    training likelihood's floor, 0.05(1+z), is added in quadrature.
+
+    Args:
+        model: The loaded model.
+        z_mean: The latent means, one row per object.
+        z_sigma: The latent standard deviations, one row per object.
+
+    Returns:
+        The redshifts and their uncertainties.
+    """
+    import torch
+
+    latent = z_mean.detach().clone().requires_grad_(True)
+    with torch.enable_grad():
+        redshift = model.decoder.compute_parameters(latent)["redshift"]
+        # Each redshift depends only on its own row, so the gradient of the
+        # sum is each row's own gradient.
+        (gradient,) = torch.autograd.grad(redshift.sum(), latent)
+    propagated = torch.sqrt(torch.sum((gradient * z_sigma) ** 2, dim=-1))
+    floor = REDSHIFT_FLOOR * (1.0 + redshift.detach())
+    total = torch.sqrt(propagated**2 + floor**2)
+    return redshift.detach().numpy(), total.numpy()
