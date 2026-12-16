@@ -1,0 +1,44 @@
+[build-system]
+# An exact build backend makes a rebuild of one version produce the same
+# wheel, and so the same digest the service records at registration.
+requires = ["setuptools==80.9.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "seldon-modular-model"
+version = "1.0.0"
+description = "The SELDON v1.3.0 ModularSELDON checkpoint served through the SELDON model contract."
+readme = "README.md"
+requires-python = ">=3.12"
+license = "MIT AND BSD-3-Clause"
+# torch and lightning are deliberately not declared: the worker image installs
+# CPU builds at exact versions, and a requirement here could let pip resolve a
+# CUDA build over them. HANDOFF.md names the versions this release was tested
+# with. seldon_core is not on PyPI; install it from the public
+# skai-institute/seldon repository at tag v1.3.0 before this package.
+dependencies = [
+    "seldon-model-contract>=1.0,<2",
+    "seldon_core==1.3.0",
+    "sncosmo==2.13.2",
+    "numpy",
+    "omegaconf",
+]
+
+[project.entry-points."seldon.model_packages"]
+seldon-modular = "seldon_modular_model.package:ModularPackage"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"seldon_modular_model" = [
+    "checkpoints/*/hparams.yaml",
+    "checkpoints/*/best.ckpt",
+    "checkpoints/*/SOURCE.md",
+    "sncosmo_data/SOURCE.md",
+    "sncosmo_data/bandpasses/*/*.dat",
+    "sncosmo_data/bandpasses/*/*/*.dat",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

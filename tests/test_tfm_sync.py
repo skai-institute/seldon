@@ -544,3 +544,46 @@ def test_planning_docs_are_never_imported(private: Path, public: Path) -> None:
     assert "docs/guide.md" in touched
     state = json.loads(git(public, "show", f"{result.branch}:{sync.STATE_PATH}"))
     assert not any(p.startswith("docs/plans/") for p in state["allowlist"])
+
+
+# --- Model package and its docs are public-owned --------------------------
+
+MODEL_PACKAGE_FILES = {
+    "packages/seldon-modular-model/pyproject.toml": "[project]\n",
+    "packages/seldon-modular-model/src/model.py": "y = 1\n",
+    ".github/workflows/seldon-modular-model.yaml": "name: model\n",
+    "docs/plans/plan.md": "plan\n",
+    "docs/grounding/dossier.md": "grounding\n",
+    "docs/contract-package/overview.md": "overview\n",
+}
+
+
+def test_model_package_and_its_docs_survive_the_overlay_merge(
+    private: Path, public: Path
+) -> None:
+    commit(public, "Add model package and docs", MODEL_PACKAGE_FILES)
+    result = run(private, public)
+    tree = set(git(public, "ls-tree", "-r", "--name-only", result.branch).splitlines())
+    assert set(MODEL_PACKAGE_FILES) <= tree
+    assert not set(MODEL_PACKAGE_FILES) & set(result.deleted_paths)
+    for path, content in MODEL_PACKAGE_FILES.items():
+        assert git(public, "show", f"{result.branch}:{path}") == content.strip()
+
+
+def test_other_docs_and_workflows_are_not_public_owned(
+    private: Path, public: Path
+) -> None:
+    commit(private, "Add guide", {"docs/guide.md": "kept\n"})
+    git(private, "update-ref", "refs/remotes/upstream/main", "HEAD")
+    commit(public, "Add stray public doc", {"docs/stray.md": "stray\n"})
+    result = run(private, public)
+    tree = set(git(public, "ls-tree", "-r", "--name-only", result.branch).splitlines())
+    assert "docs/guide.md" in tree
+    assert "docs/stray.md" not in tree
+    assert not sync.is_public_owned("docs/guide.md")
+    assert not sync.is_public_owned(".github/workflows/other.yaml")
+
+
+def test_clean_model_package_files_pass_the_scan(private: Path, public: Path) -> None:
+    commit(public, "Add model package", MODEL_PACKAGE_FILES)
+    assert _cli("scan", "--public", str(public), "--branch", "base") == 0
