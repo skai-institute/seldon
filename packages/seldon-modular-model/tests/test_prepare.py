@@ -288,3 +288,11 @@ def test_truncation_counts_only_well_formed_points():
     ]
     obj = prepare_packet(_packet(_points("lsst", "g", 300) + bad))
     assert _truncated(obj) == {"n_observations": 300, "max_points": 256}
+
+
+def test_sparse_counts_only_well_formed_points_and_usable_detections():
+    bad = [
+        Point("lsst", "g", 62000.0 + i, float("inf"), 5.0, 27.5, True) for i in range(4)
+    ]
+    obj = prepare_packet(_packet(_with_detections(20, 5) + bad))
+    assert _sparse(obj) == {"n_observations": 20, "n_detections": 5, "min_points": 8}

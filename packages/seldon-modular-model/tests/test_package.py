@@ -6,6 +6,7 @@ import math
 import numpy as np
 import pytest
 from seldon_model_contract import (
+    CaveatCode,
     HeadRequest,
     InputKind,
     OutputKind,
@@ -160,6 +161,30 @@ def test_an_unproducible_requested_band_refuses_only_the_flux_head(pair):
         result.outcomes["flux_forecast"].code == RefusalCode.UNSUPPORTED_REQUEST.value
     )
     assert isinstance(result.outcomes["classification"], Product)
+
+
+def test_every_head_reports_a_truncated_curve_in_either_order():
+    points = tuple(
+        Point("lsst", "gri"[i % 3], 61000.0 + 1.5 * i, 120.0 + i % 7, 5.0, 27.5, True)
+        for i in range(300)
+    )
+    forward = Packet("long", points)
+    backward = Packet("long", points[::-1])
+    flux = HeadRequest(
+        "flux_forecast",
+        {"long": {InputKind.TIMES: (61200.0,), InputKind.BANDS: (("lsst", "g"),)}},
+    )
+    others = [HeadRequest(h, {"long": {}}) for h in ("classification", "redshift")]
+    (a,) = PACKAGE.predict([forward], [flux, *others])
+    (b,) = PACKAGE.predict([backward], [flux, *others])
+    for head in ("flux_forecast", "classification", "redshift"):
+        details = {c.code: c.to_dict()["detail"] for c in a.outcomes[head].caveats}
+        assert details[CaveatCode.TRUNCATED_LIGHT_CURVE.value] == {
+            "n_observations": 300,
+            "max_points": 256,
+        }
+        assert a.outcomes[head].caveats == b.outcomes[head].caveats
+        assert a.outcomes[head].payload == b.outcomes[head].payload
 
 
 def test_a_data_problem_outranks_an_unproducible_band():
