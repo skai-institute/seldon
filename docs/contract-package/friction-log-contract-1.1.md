@@ -51,6 +51,13 @@ Five entries are addressed (6, 7, 8, 9, 11) and seven are still open (1, 2, 3, 4
 - **What happened:** 1.1 defines `incompatible_checkpoint` as a reason other than a requested input, followed by two examples: an unknown head, and an object outside the validated range. It is unclear whether those two are the whole definition. The package still uses `incompatible_checkpoint` for non-finite output, which fits the first clause but neither example.
 - **Suggested fix:** mark the two cases as examples ("such as"), or name non-finite output as a third case.
 
+## 17. `seldon_core` shares its name with an unrelated PyPI package
+
+- **Where:** guide section 5 (what to hand over) and `app/Dockerfile`; this package's `pyproject.toml`.
+- **Expected:** a package that depends on `seldon_core` installs the SELDON library, or fails to install.
+- **What happened:** PyPI hosts `seldon-core`, SeldonIO's ML-serving client, and it has a 1.3.0 release. Package names normalize, so a requirement `seldon_core==1.3.0` resolves to it whenever SELDON's `seldon_core` has not been installed from `skai-institute/seldon` first. `uv` did exactly that while reviewing this change. Here the install then fails, because that release needs `PyYAML<5.4` and sncosmo needs 6.0.1 or later, but a package without such a conflict would install the wrong library silently. This was already true of 1.0.0; the image avoids it only because it installs `seldon_core` from git before the model package.
+- **Suggested fix:** say in the guide that `seldon_core` must be installed from `skai-institute/seldon` before a package that requires it, and consider having the image install the model package with `--no-deps` for that one requirement, or renaming the distribution.
+
 ## What worked
 
 The guide's upgrade section described exactly what happened to this package: its `CONTRACT_VERSION` declaration would have claimed 1.1 silently once the 1.1 library was installed. The kit's failure messages named the failing pair and the missing caveat precisely ("a request for unproducible jwst F070W got refusal incompatible_checkpoint, expected unsupported_request"), so each fix was a one-step change.

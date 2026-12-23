@@ -128,6 +128,10 @@ TFM repository at the same tag name. The two trees hold the same library code
 (the public repository is a filtered mirror kept in step by its sync tool),
 but this assumes their `v1.3.0` tags agree.
 
+Install `seldon_core` from git before this package, as the image does. PyPI
+hosts an unrelated `seldon-core` 1.3.0 (SeldonIO's serving client) that pip
+would otherwise pick for the `seldon_core==1.3.0` requirement.
+
 The package also pins `sncosmo==2.13.2`. The model builds its band
 embeddings from sncosmo filter curves; the package ships those curves and
 points sncosmo at them, so model load makes no network call. Load the model
