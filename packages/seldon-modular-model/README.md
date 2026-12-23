@@ -1,6 +1,6 @@
 # seldon-modular-model
 
-A SELDON model contract package that serves the ModularSELDON checkpoint
+A SELDON model contract 1.1 package that serves the ModularSELDON checkpoint
 published for `seldon_core` v1.3.0. The SELDON service loads it by its
 entry-point name, `seldon-modular`, and runs three heads:
 
@@ -20,7 +20,7 @@ declare so that the SELDON worker image keeps its own builds:
 $ pip install "torch==2.9.0" --index-url https://download.pytorch.org/whl/cpu
 $ pip install "lightning==2.5.2"
 $ pip install "seldon_core @ git+https://github.com/skai-institute/seldon@v1.3.0"
-$ pip install "seldon-model-contract @ git+https://github.com/scimma/seldon-service@d1544a67808a3d231e96a1f2f809f799569600e8#subdirectory=packages/seldon-model-contract"
+$ pip install "seldon-model-contract @ git+https://github.com/scimma/seldon-service@5da0d419def5f98d7b8b657ae2c85e578337d1e0#subdirectory=packages/seldon-model-contract"
 $ pip install .
 ```
 
