@@ -17,7 +17,7 @@ license = "MIT AND BSD-3-Clause"
 # with. seldon_core is not on PyPI; install it from the public
 # skai-institute/seldon repository at tag v1.3.0 before this package.
 dependencies = [
-    "seldon-model-contract>=1.0,<2",
+    "seldon-model-contract>=1.1,<2",
     "seldon_core==1.3.0",
     "sncosmo==2.13.2",
     "numpy",

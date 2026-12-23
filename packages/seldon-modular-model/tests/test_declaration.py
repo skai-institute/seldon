@@ -1,11 +1,12 @@
 """The package's declaration, read through its installed entry point."""
 
+import importlib
 import json
 import subprocess
 import sys
 from importlib import metadata
 
-from seldon_model_contract import CONTRACT_VERSION, Declaration, OutputKind
+from seldon_model_contract import Declaration, OutputKind
 
 ENTRY_POINT = "seldon-modular"
 
@@ -21,7 +22,7 @@ def test_declaration_names_the_package_and_its_three_heads():
     declaration = _package().describe()
     assert declaration.package_name == "seldon-modular-model"
     assert declaration.package_version == metadata.version("seldon-modular-model")
-    assert declaration.contract_version == CONTRACT_VERSION
+    assert declaration.contract_version == "1.1"
     kinds = {head.name: head.output_kind for head in declaration.heads}
     assert kinds == {
         "flux_forecast": OutputKind.FLUX_SERIES,
@@ -46,6 +47,48 @@ def test_flux_head_defaults_to_lsst_bands_over_sixty_days():
     grid = head.inputs["times"]
     assert (grid.start_days, grid.days_past_last, grid.step_days) == (0.0, 60.0, 1.0)
     assert tuple(head.inputs["bands"]) == tuple(("lsst", b) for b in "ugrizy")
+
+
+def test_contract_version_does_not_follow_the_installed_library(monkeypatch):
+    import seldon_model_contract
+
+    from seldon_modular_model import package
+
+    monkeypatch.setattr(seldon_model_contract, "CONTRACT_VERSION", "9.9")
+    try:
+        reloaded = importlib.reload(package)
+        assert reloaded.ModularPackage().describe().contract_version == "1.1"
+    finally:
+        monkeypatch.undo()
+        importlib.reload(package)
+
+
+def test_every_head_declares_the_training_range():
+    declaration = _package().describe()
+    for head in declaration.heads:
+        bounds = head.validated_range
+        assert (bounds.min_points, bounds.max_points) == (8, 256)
+    assert (
+        declaration.head("flux_forecast").validated_range.max_eval_span_days == 1104.0
+    )
+    for name in ("classification", "redshift"):
+        assert declaration.head(name).validated_range.max_eval_span_days is None
+
+
+def test_flux_head_can_produce_every_accepted_pair():
+    declaration = _package().describe()
+    head = declaration.head("flux_forecast")
+    assert head.producible == declaration.accepted
+    assert set(head.inputs["bands"]) <= head.producible
+    for name in ("classification", "redshift"):
+        assert declaration.head(name).producible is None
+
+
+def test_only_the_redshift_uncertainty_is_marked_uncalibrated():
+    declaration = _package().describe()
+    assert declaration.head("redshift").uncertainty_calibrated is False
+    for name in ("flux_forecast", "classification"):
+        assert declaration.head(name).uncertainty_calibrated is None
 
 
 def test_describe_does_not_import_torch_or_the_model_library():
