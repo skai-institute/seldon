@@ -89,7 +89,11 @@ def test_fewer_than_eight_usable_points_is_sparse(n, sparse):
     ]
     assert bool(found) is sparse
     if sparse:
-        assert found[0].to_dict()["detail"] == {"n_observations": 7, "min_points": 8}
+        assert found[0].to_dict()["detail"] == {
+            "n_observations": 7,
+            "n_detections": 7,
+            "min_points": 8,
+        }
 
 
 def test_a_ztf_only_packet_is_served_with_untrained_band():
@@ -145,13 +149,27 @@ def test_requested_flux_points_run_time_major_relative_to_the_first_point():
     assert request.bands == ["lsstg", "f062"] * 2
 
 
-def test_a_requested_band_the_package_does_not_accept_refuses_the_flux_head():
+@pytest.mark.parametrize("pair", [("atlas", "o"), ("jwst", "F070W")])
+def test_a_requested_band_the_package_cannot_produce_is_an_unsupported_request(pair):
     obj = prepare_packet(_packet(_points("lsst", "g", 10)))
     request = prepare_flux_request(
-        obj, {InputKind.TIMES: (61000.0,), InputKind.BANDS: (("atlas", "o"),)}
+        obj, {InputKind.TIMES: (61000.0,), InputKind.BANDS: (pair,)}
     )
-    assert request.refusal.code == RefusalCode.INCOMPATIBLE_CHECKPOINT.value
-    assert request.refusal.to_dict()["detail"]["pairs"] == [["atlas", "o"]]
+    assert request.refusal.code == RefusalCode.UNSUPPORTED_REQUEST.value
+    assert request.refusal.to_dict()["detail"]["pairs"] == [list(pair)]
+
+
+def test_a_request_mixing_producible_and_unproducible_bands_names_only_the_latter():
+    obj = prepare_packet(_packet(_points("lsst", "g", 10)))
+    request = prepare_flux_request(
+        obj,
+        {
+            InputKind.TIMES: (61000.0,),
+            InputKind.BANDS: (("lsst", "g"), ("jwst", "F070W")),
+        },
+    )
+    assert request.refusal.code == RefusalCode.UNSUPPORTED_REQUEST.value
+    assert request.refusal.to_dict()["detail"]["pairs"] == [["jwst", "F070W"]]
 
 
 def test_an_empty_time_list_is_a_valid_request():
@@ -204,4 +222,77 @@ def test_sparse_counts_detections_not_all_points():
         for c in caveats(obj, "classification")
         if c.code == CaveatCode.SPARSE_LIGHT_CURVE.value
     ]
-    assert found[0].to_dict()["detail"] == {"n_observations": 2, "min_points": 8}
+    assert found[0].to_dict()["detail"] == {
+        "n_observations": 12,
+        "n_detections": 2,
+        "min_points": 8,
+    }
+
+
+def _with_detections(n: int, detections: int) -> list[Point]:
+    """Return ``n`` lsst g points of which the first ``detections`` are detected."""
+    return [
+        Point("lsst", "g", 61000.0 + 3.0 * i, 100.0, 5.0, 27.5, i < detections)
+        for i in range(n)
+    ]
+
+
+def _sparse(obj) -> dict | None:
+    found = [
+        c.to_dict()["detail"]
+        for c in caveats(obj, "redshift")
+        if c.code == CaveatCode.SPARSE_LIGHT_CURVE.value
+    ]
+    return found[0] if found else None
+
+
+def test_a_curve_of_mostly_non_detections_is_sparse_and_says_why():
+    obj = prepare_packet(_packet(_with_detections(30, 5)))
+    assert _sparse(obj) == {"n_observations": 30, "n_detections": 5, "min_points": 8}
+
+
+@pytest.mark.parametrize("n, detections, sparse", [(6, 6, True), (20, 10, False)])
+def test_sparse_needs_eight_detections(n, detections, sparse):
+    obj = prepare_packet(_packet(_with_detections(n, detections)))
+    assert (_sparse(obj) is not None) is sparse
+
+
+def _truncated(obj, head: str = "classification") -> dict | None:
+    found = [
+        c.to_dict()["detail"]
+        for c in caveats(obj, head)
+        if c.code == CaveatCode.TRUNCATED_LIGHT_CURVE.value
+    ]
+    return found[0] if found else None
+
+
+@pytest.mark.parametrize("n, truncated", [(256, False), (257, True)])
+def test_only_a_curve_past_256_points_is_truncated(n, truncated):
+    obj = prepare_packet(_packet(_points("lsst", "g", n)))
+    assert (_truncated(obj) is not None) is truncated
+
+
+def test_a_truncated_curve_reports_its_full_count_in_either_order():
+    points = _points("lsst", "g", 150) + _points("lsst", "r", 150, t0=61000.5)
+    forward = prepare_packet(_packet(points))
+    backward = prepare_packet(_packet(points[::-1]))
+    for obj in (forward, backward):
+        for head in ("flux_forecast", "classification", "redshift"):
+            assert _truncated(obj, head) == {"n_observations": 300, "max_points": 256}
+    np.testing.assert_array_equal(forward.times, backward.times)
+
+
+def test_truncation_counts_only_well_formed_points():
+    bad = [
+        Point("lsst", "g", 62000.0 + i, float("nan"), 5.0, 27.5, True) for i in range(3)
+    ]
+    obj = prepare_packet(_packet(_points("lsst", "g", 300) + bad))
+    assert _truncated(obj) == {"n_observations": 300, "max_points": 256}
+
+
+def test_sparse_counts_only_well_formed_points_and_usable_detections():
+    bad = [
+        Point("lsst", "g", 62000.0 + i, float("inf"), 5.0, 27.5, True) for i in range(4)
+    ]
+    obj = prepare_packet(_packet(_with_detections(20, 5) + bad))
+    assert _sparse(obj) == {"n_observations": 20, "n_detections": 5, "min_points": 8}

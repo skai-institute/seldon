@@ -1,19 +1,37 @@
-# Hand-off: seldon-modular-model 1.0.0
+# Hand-off: seldon-modular-model 1.1.0
 
 This note is everything the seldon-service team needs to take this release
 through section 6 of `docs/guides/plugging-in-a-model.md`. It was written by
 a team working outside the service, from the guide and the contract alone.
 
+## What changed since 1.0.0
+
+1.1.0 adopts contract 1.1 and needs seldon-service 0.4.0 or later, the first
+release that runs 1.1 packages. For an older service, keep
+`seldon-modular-model-v1.0.0`. The model, checkpoint, filter curves, and
+numbers are unchanged; what a consumer sees changes as follows:
+
+- A flux request for a band the package cannot produce is now refused with
+  `unsupported_request`, not `incompatible_checkpoint`.
+- A light curve cut to 256 points now carries `truncated_light_curve`.
+- In `sparse_light_curve`, `n_observations` is now the contract's point count
+  (detections and non-detections). It was the detection count in 1.0.0; that
+  count moved to the new `n_detections` key, and it is still what triggers
+  the caveat.
+- The declaration states each head's validated range, the flux head's
+  producible pairs, and that the redshift uncertainty is not calibrated.
+
 ## The release
 
 | | |
 |---|---|
-| Tag | `seldon-modular-model-v1.0.0` in `skai-institute/seldon` |
+| Tag | `seldon-modular-model-v1.1.0` in `skai-institute/seldon` |
 | Source | `packages/seldon-modular-model/` at that tag; copy it to `packages/seldon-modular-model/` in seldon-service |
 | Package name (`describe()`, `model_heads`) | `seldon-modular-model` |
-| Package version | `1.0.0` |
+| Package version | `1.1.0` |
 | Entry-point name (`SELDON_WORKER_PACKAGE`, conformance kit) | `seldon-modular` |
-| Contract version | `1.0` |
+| Contract version | `1.1` (requires `seldon-model-contract>=1.1,<2`) |
+| Minimum seldon-service | `0.4.0` |
 | Wheel | builds with `pip wheel --no-deps` from the package directory; with `SOURCE_DATE_EPOCH=315532800` the wheel's sha256 is reproducible |
 
 ## What it serves
@@ -42,8 +60,15 @@ at the next.
 - `roman`: `F062 F087 F106 F129 F146 F158 F184 F213` (upper case; `f062`
   is not accepted and is excluded with an `excluded_points` caveat)
 
-`ps1` and `des` are names this package chose; the contract does not define
-them.
+Every pair is in the contract 1.1 survey and band registry.
+
+### Declared ranges
+
+Each head declares a validated range of 8 to 256 points, the training
+minimum and maximum. `flux_forecast` also declares a maximum evaluation span
+of 1104 days, the longest ELAsTiCC training light curve, and declares all 28
+accepted pairs as producible, untrained ones included. `redshift` declares
+its uncertainty as not calibrated.
 
 ### Refusals and caveats
 
@@ -52,22 +77,28 @@ them.
   Points in unaccepted pairs are set aside first and never cause it.
 - `no_usable_observations`: every accepted point has a value that is
   non-finite or too large for the model's float32 arithmetic.
-- `incompatible_checkpoint`: a flux request names a pair the package does not
-  accept (only `flux_forecast` is refused; the other heads still answer), or
-  the model produced a non-finite value for one head of one object (only that
-  object's head is refused).
+- `unsupported_request`: a flux request names a pair the package cannot
+  produce, registered or not (only `flux_forecast` is refused; the other heads
+  still answer). A problem with the object's own data takes precedence.
+- `incompatible_checkpoint`: the model produced a non-finite value for one
+  head of one object (only that object's head is refused), or a request named
+  a head the package does not have.
 - `untrained_band`: DES, PS1, ZTF, and Roman `F146` and `F213` had no
   training data. A ZTF-only object is served, with this caveat on every head.
   `flux_forecast` also counts requested bands.
 - `sparse_light_curve`: fewer than 8 usable detections (the training
-  minimum; non-detections do not count toward it).
+  minimum; non-detections do not count toward it). Detail: `n_observations`
+  (usable points), `n_detections`, `min_points`.
+- `truncated_light_curve`: more than 256 usable points, the most the model
+  was conditioned on in training. The product is computed from 256 points
+  evenly spaced in time order, whatever order the points arrived in. Detail:
+  `n_observations` (usable points before the cut), `max_points`.
 - `eval_span_beyond_training`: a requested flux time is more than 1104 days
   after the first kept point, the longest ELAsTiCC training light curve.
 - `excluded_points`: points from unaccepted pairs were left out.
 
-A light curve with more than 256 usable points (the most the model was
-conditioned on in training) is cut to 256 points evenly spaced in time
-order; the head descriptions say so, and no caveat code exists for it.
+Usable points are the well-formed points in accepted pairs: finite, and
+within the model's float32 range. Counts in caveat details cover only those.
 
 ### Zero points matter
 
@@ -97,6 +128,10 @@ TFM repository at the same tag name. The two trees hold the same library code
 (the public repository is a filtered mirror kept in step by its sync tool),
 but this assumes their `v1.3.0` tags agree.
 
+Install `seldon_core` from git before this package, as the image does. PyPI
+hosts an unrelated `seldon-core` 1.3.0 (SeldonIO's serving client) that pip
+would otherwise pick for the `seldon_core==1.3.0` requirement.
+
 The package also pins `sncosmo==2.13.2`. The model builds its band
 embeddings from sncosmo filter curves; the package ships those curves and
 points sncosmo at them, so model load makes no network call. Load the model
@@ -124,8 +159,9 @@ friction log). Multiply memory by `SELDON_FORECASTER_REPLICAS`.
 ## Verification for this tag
 
 - The contract conformance kit (`seldon-service` commit
-  `d1544a67808a3d231e96a1f2f809f799569600e8`) passes all seven checks with
-  `--max-batch 32`.
+  `5da0d419def5f98d7b8b657ae2c85e578337d1e0`, contract 1.1) passes all ten
+  checks with `--max-batch 32`, including `registry`, `producible`, and
+  `ranges`.
 - The package's own tests, including golden outputs for three fixed light
   curves at the contract's tolerances, pass against the installed wheel.
 - Both run in `.github/workflows/seldon-modular-model.yaml` on every pull
@@ -137,7 +173,8 @@ friction log). Multiply memory by `SELDON_FORECASTER_REPLICAS`.
 
 - The redshift uncertainty is the training floor 0.05(1+z) plus the model's
   latent posterior carried through the redshift decoder. The posterior is
-  narrow, so the floor dominates; treat the uncertainty as indicative.
+  narrow, so the floor dominates; the declaration marks it as not
+  calibrated.
 - Redshift is `softplus(...) - ln 2` in the model, so it can come out
   slightly negative. That was seen only for fluxes far above the training
   range (around 1e30 at zero point 27.5); the package does not caveat it.

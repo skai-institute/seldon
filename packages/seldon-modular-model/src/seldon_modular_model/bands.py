@@ -15,9 +15,9 @@ PS1 = "ps1"
 DES = "des"
 ROMAN = "roman"
 
-# The contract spells LSST bands as single lower-case letters and Roman WFI
-# filters in upper case (``F062``); PS1 and DES are named here by the same
-# lower-case convention, since the contract does not name them.
+# Spelled exactly as in the contract's survey and band registry: single
+# lower-case letters for LSST, ZTF, PS1 and DES, and upper case for Roman WFI
+# filters (``F062``).
 LSST_BANDS = ("u", "g", "r", "i", "z", "y")
 _ZTF_BANDS = ("g", "r", "i")
 _PS1_BANDS = ("g", "r", "i", "z", "y")

@@ -12,7 +12,6 @@ from importlib import metadata
 import numpy as np
 
 from seldon_model_contract import (
-    CONTRACT_VERSION,
     Declaration,
     HeadDeclaration,
     HeadRequest,
@@ -25,6 +24,7 @@ from seldon_model_contract import (
     Refusal,
     RefusalCode,
     TimeGrid,
+    ValidatedRange,
 )
 
 from seldon_modular_model.bands import (
@@ -50,22 +50,31 @@ from seldon_modular_model.prepare import (
 )
 
 DISTRIBUTION = "seldon-modular-model"
+# Written out rather than read from the contract library, so installing a
+# newer library never changes which contract this package claims to meet.
+CONTRACT = "1.1"
 CLASSIFICATION = "classification"
 REDSHIFT = "redshift"
 DEFAULT_GRID = TimeGrid(start_days=0.0, days_past_last=60.0, step_days=1.0)
+TRAINED_RANGE = ValidatedRange(min_points=MIN_POINTS, max_points=MAX_POINTS)
+TRAINED_FLUX_RANGE = ValidatedRange(
+    min_points=MIN_POINTS, max_points=MAX_POINTS, max_eval_span_days=TRAINED_SPAN_DAYS
+)
 
 _CONDITIONING = (
     f"Conditions on at most {MAX_POINTS} points, the most it was trained on; a "
     f"longer light curve is cut to {MAX_POINTS} evenly spaced points in time "
-    f"order. Fewer than {MIN_POINTS} detections draws a sparse_light_curve "
-    "caveat."
+    "order and draws a truncated_light_curve caveat. Fewer than "
+    f"{MIN_POINTS} detections, the fewest a training light curve had, draws a "
+    "sparse_light_curve caveat."
 )
 _FLUX_DESCRIPTION = (
     "Flux and its uncertainty at the requested times and bands, from the "
     f"model's spectral decoder, at AB zero point {TRAINING_ZERO_POINT}. Input "
     "fluxes are rescaled from each point's own zero point. Requested times "
     f"more than {TRAINED_SPAN_DAYS:g} days after the first point draw an "
-    "eval_span_beyond_training caveat. " + _CONDITIONING
+    "eval_span_beyond_training caveat. A requested band outside the accepted "
+    "pairs is refused with unsupported_request. " + _CONDITIONING
 )
 _CLASS_DESCRIPTION = (
     f"Probability of each of the checkpoint's {len(CLASS_NAMES)} transient "
@@ -94,7 +103,7 @@ class ModularPackage:
         return Declaration(
             package_name=DISTRIBUTION,
             package_version=metadata.version(DISTRIBUTION),
-            contract_version=CONTRACT_VERSION,
+            contract_version=CONTRACT,
             accepted=ACCEPTED,
             heads=(
                 HeadDeclaration(
@@ -105,14 +114,21 @@ class ModularPackage:
                         InputKind.BANDS: tuple((LSST, b) for b in LSST_BANDS),
                     },
                     _FLUX_DESCRIPTION,
+                    validated_range=TRAINED_FLUX_RANGE,
+                    producible=ACCEPTED,
                 ),
                 HeadDeclaration(
                     CLASSIFICATION,
                     OutputKind.CLASS_PROBABILITIES,
                     description=_CLASS_DESCRIPTION,
+                    validated_range=TRAINED_RANGE,
                 ),
                 HeadDeclaration(
-                    REDSHIFT, OutputKind.SCALAR, description=_REDSHIFT_DESCRIPTION
+                    REDSHIFT,
+                    OutputKind.SCALAR,
+                    description=_REDSHIFT_DESCRIPTION,
+                    validated_range=TRAINED_RANGE,
+                    uncertainty_calibrated=False,
                 ),
             ),
         )

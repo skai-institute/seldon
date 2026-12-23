@@ -185,21 +185,23 @@ def prepare_flux_request(
 
     Returns:
         The evaluation points, or a request carrying the flux head's refusal
-        when it names a pair this package does not accept.
+        when it names a pair this package cannot produce.
     """
     times = [float(t) for t in inputs.get(InputKind.TIMES, ())]
     pairs = [tuple(b) for b in inputs.get(InputKind.BANDS, ())]
-    unknown = sorted({p for p in pairs if p not in CHECKPOINT_BAND})
-    if unknown:
+    # Every accepted pair is producible, so a pair outside them is a request
+    # the package cannot serve, whether or not the contract registers it.
+    unproducible = sorted({p for p in pairs if p not in CHECKPOINT_BAND})
+    if unproducible:
         return FluxRequest(
             np.zeros(0),
             [],
             [],
             [],
             Refusal(
-                RefusalCode.INCOMPATIBLE_CHECKPOINT.value,
-                "a requested band is not one this package's checkpoint can forecast",
-                {"pairs": [list(p) for p in unknown]},
+                RefusalCode.UNSUPPORTED_REQUEST.value,
+                "a requested band is not one this package can produce",
+                {"pairs": [list(p) for p in unproducible]},
             ),
         )
     grid = [(t, p) for t in times for p in pairs]
@@ -228,11 +230,25 @@ def caveats(
         The caveats, in a fixed order.
     """
     found = []
+    # Detections are a subset of the points, so this also covers a curve with
+    # fewer than MIN_POINTS points. The detection count goes in the detail
+    # because the contract's point count alone would not show why it fired.
     if obj.n_detected < MIN_POINTS:
         found.append(
             Caveat(
                 CaveatCode.SPARSE_LIGHT_CURVE.value,
-                {"n_observations": obj.n_detected, "min_points": MIN_POINTS},
+                {
+                    "n_observations": obj.n_usable,
+                    "n_detections": obj.n_detected,
+                    "min_points": MIN_POINTS,
+                },
+            )
+        )
+    if obj.n_usable > MAX_POINTS:
+        found.append(
+            Caveat(
+                CaveatCode.TRUNCATED_LIGHT_CURVE.value,
+                {"n_observations": obj.n_usable, "max_points": MAX_POINTS},
             )
         )
     untrained = set(obj.observed_untrained)

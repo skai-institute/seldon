@@ -6,6 +6,7 @@ import math
 import numpy as np
 import pytest
 from seldon_model_contract import (
+    CaveatCode,
     HeadRequest,
     InputKind,
     OutputKind,
@@ -144,25 +145,61 @@ def test_an_empty_band_list_gives_an_empty_flux_series():
     assert list(payload["flux"]) == [] and list(payload["times"]) == []
 
 
-def test_an_unaccepted_requested_band_refuses_only_the_flux_head():
+@pytest.mark.parametrize("pair", [("atlas", "o"), ("jwst", "F070W")])
+def test_an_unproducible_requested_band_refuses_only_the_flux_head(pair):
     golden = packets()[:1]
     request = HeadRequest(
         "flux_forecast",
-        {
-            golden[0].object_id: {
-                InputKind.TIMES: (61020.0,),
-                InputKind.BANDS: (("atlas", "o"),),
-            }
-        },
+        {golden[0].object_id: {InputKind.TIMES: (61020.0,), InputKind.BANDS: (pair,)}},
     )
     classify = HeadRequest("classification", {golden[0].object_id: {}})
-    (result,) = PACKAGE.predict(golden, [request, classify])
+    redshift = HeadRequest("redshift", {golden[0].object_id: {}})
+    (result,) = PACKAGE.predict(golden, [request, classify, redshift])
+    assert isinstance(result.outcomes["redshift"], Product)
     assert isinstance(result.outcomes["flux_forecast"], Refusal)
     assert (
-        result.outcomes["flux_forecast"].code
-        == RefusalCode.INCOMPATIBLE_CHECKPOINT.value
+        result.outcomes["flux_forecast"].code == RefusalCode.UNSUPPORTED_REQUEST.value
     )
     assert isinstance(result.outcomes["classification"], Product)
+
+
+def test_every_head_reports_a_truncated_curve_in_either_order():
+    points = tuple(
+        Point("lsst", "gri"[i % 3], 61000.0 + 1.5 * i, 120.0 + i % 7, 5.0, 27.5, True)
+        for i in range(300)
+    )
+    forward = Packet("long", points)
+    backward = Packet("long", points[::-1])
+    flux = HeadRequest(
+        "flux_forecast",
+        {"long": {InputKind.TIMES: (61200.0,), InputKind.BANDS: (("lsst", "g"),)}},
+    )
+    others = [HeadRequest(h, {"long": {}}) for h in ("classification", "redshift")]
+    (a,) = PACKAGE.predict([forward], [flux, *others])
+    (b,) = PACKAGE.predict([backward], [flux, *others])
+    for head in ("flux_forecast", "classification", "redshift"):
+        details = {c.code: c.to_dict()["detail"] for c in a.outcomes[head].caveats}
+        assert details[CaveatCode.TRUNCATED_LIGHT_CURVE.value] == {
+            "n_observations": 300,
+            "max_points": 256,
+        }
+        assert a.outcomes[head].caveats == b.outcomes[head].caveats
+        assert a.outcomes[head].payload == b.outcomes[head].payload
+
+
+def test_a_data_problem_outranks_an_unproducible_band():
+    points = [
+        Point("lsst", "g", 61000.0 + 3.0 * i, 100.0, 5.0, 27.5, True) for i in range(9)
+    ] + [Point("lsst", "r", 61030.0, 100.0, 5.0, None, True)]
+    packet = Packet("no-zp", tuple(points))
+    request = HeadRequest(
+        "flux_forecast",
+        {"no-zp": {InputKind.TIMES: (61020.0,), InputKind.BANDS: (("jwst", "F070W"),)}},
+    )
+    classify = HeadRequest("classification", {"no-zp": {}})
+    (result,) = PACKAGE.predict([packet], [request, classify])
+    for head in ("flux_forecast", "classification"):
+        assert result.outcomes[head].code == RefusalCode.MISSING_ZERO_POINT.value
 
 
 def test_an_object_too_bright_for_the_model_is_refused_alone():
